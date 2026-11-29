@@ -52,6 +52,7 @@ jobs:
           if ($LASTEXITCODE -ne 2) { throw "expected exit 2 for a short-lived certificate, got $LASTEXITCODE" }
           $leaf2 = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=VD Rehearsal Owner" -Signer $root -CertStoreLocation Cert:\CurrentUser\My -NotAfter (Get-Date).AddDays(40)
           $before = (Get-FileHash .\agent\endpoint\VeloDesk-EndpointAgent.ps1 -Algorithm SHA256).Hash
+          $global:LASTEXITCODE = 0   # an in-process script that ends without "exit" leaves the previous exit code (2 from the refusal above) in place
           & .\tools\Sign-VeloDesk.ps1 -Release -Thumbprint $leaf2.Thumbprint -IncludeAgent -TimestampServer ""
           # a throwaway chain is untrusted, so the script's own verification may report UnknownError as 'verified' (hash + signer correct) but must never exit 3 for HashMismatch
           if ($LASTEXITCODE -ne 0) { throw "signing rehearsal failed with exit $LASTEXITCODE" }
