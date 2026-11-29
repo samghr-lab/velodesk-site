@@ -38,7 +38,10 @@ jobs:
         run: node --test tests/endpoint-agent.test.mjs tests/endpoint-scenarios.test.mjs
       - name: Windows-only tests (real CNG key, restore point, service guard, end to end)
         shell: powershell
-        run: .\agent\endpoint\tests\Test-AgentWindows.ps1 -OutDir "$env:RUNNER_TEMP\vd-win"
+        # -File in a child process: the script ends without an explicit exit when everything passed, and the step would otherwise inherit the last native exit code (4 = blocked by restore point, an expected value)
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\agent\endpoint\tests\Test-AgentWindows.ps1 -OutDir "$env:RUNNER_TEMP\vd-win"
+          exit $LASTEXITCODE
       - name: Verify the Windows-produced results with the server's own code
         shell: pwsh
         run: |
