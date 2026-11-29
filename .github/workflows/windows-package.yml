@@ -37,9 +37,10 @@ jobs:
         if: ${{ !cancelled() }}   # still run after a red suite step: these are independent checks
         shell: powershell
         run: |
-          & powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\Sign-VeloDesk.ps1 -Release
+          & .\tools\Sign-VeloDesk.ps1 -Release
           if ($LASTEXITCODE -ne 2) { throw "expected exit 2 (refused), got $LASTEXITCODE" }
           if (Test-Path .\dist) { throw "nothing may be produced by a refused run" }
+          exit 0   # the last native exit code (2 = refused, expected) must not become the step result
       - name: Signing rehearsal with a throwaway certificate chain (release mode, agent copy, post-sign verification)
         if: ${{ !cancelled() }}   # still run after a red suite step: these are independent checks
         shell: powershell
@@ -47,11 +48,11 @@ jobs:
           $root = New-SelfSignedCertificate -Subject "CN=VD Rehearsal Root" -KeyUsage CertSign,CRLSign -TextExtension @("2.5.29.19={text}CA=true") -CertStoreLocation Cert:\CurrentUser\My -NotAfter (Get-Date).AddDays(3)
           $leaf = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=VD Rehearsal Owner" -Signer $root -CertStoreLocation Cert:\CurrentUser\My -NotAfter (Get-Date).AddDays(2)
           # the leaf lives 2 days: the script requires 30, so the rehearsal first proves the REFUSAL, then re-issues a long-lived one
-          & powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\Sign-VeloDesk.ps1 -Release -Thumbprint $leaf.Thumbprint -TimestampServer ""
+          & .\tools\Sign-VeloDesk.ps1 -Release -Thumbprint $leaf.Thumbprint -TimestampServer ""
           if ($LASTEXITCODE -ne 2) { throw "expected exit 2 for a short-lived certificate, got $LASTEXITCODE" }
           $leaf2 = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=VD Rehearsal Owner" -Signer $root -CertStoreLocation Cert:\CurrentUser\My -NotAfter (Get-Date).AddDays(40)
           $before = (Get-FileHash .\agent\endpoint\VeloDesk-EndpointAgent.ps1 -Algorithm SHA256).Hash
-          & powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\Sign-VeloDesk.ps1 -Release -Thumbprint $leaf2.Thumbprint -IncludeAgent -TimestampServer ""
+          & .\tools\Sign-VeloDesk.ps1 -Release -Thumbprint $leaf2.Thumbprint -IncludeAgent -TimestampServer ""
           # a throwaway chain is untrusted, so the script's own verification may report UnknownError as 'verified' (hash + signer correct) but must never exit 3 for HashMismatch
           if ($LASTEXITCODE -ne 0) { throw "signing rehearsal failed with exit $LASTEXITCODE" }
           if ((Get-FileHash .\agent\endpoint\VeloDesk-EndpointAgent.ps1 -Algorithm SHA256).Hash -ne $before) { throw "the Agent SOURCE must stay byte-identical; only dist\agent\ is signed" }
@@ -60,3 +61,4 @@ jobs:
           if ("$($s.Status)" -in @("HashMismatch","NotSigned")) { throw "bad signature status: $($s.Status)" }
           Write-Host "rehearsal ok; signature status on a throwaway chain: $($s.Status)"
           Get-ChildItem Cert:\CurrentUser\My | Where-Object { $_.Subject -like "CN=VD Rehearsal*" } | Remove-Item -Force
+          exit 0
