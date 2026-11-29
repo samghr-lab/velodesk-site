@@ -1,0 +1,70 @@
+# Windows 11 validation (TEST ONLY, manual or on pushes to the validation branch). No deployment, no secrets, read-only token.
+# NOTE: this is the ONLY workflow that does not use runs-on: windows-2025. Windows 11 client exists on GitHub-hosted runners only as windows-11-arm (ARM64, 2 vCPU in private repos).
+# It is a CI runner, not a VM owned by the owner: no snapshot, no isolated network. windows-2025 is Windows Server 2025 and is NOT a substitute for Windows 11.
+name: windows11-validation
+on:
+  workflow_dispatch:
+  push:
+    branches: [ci/windows-first-run]
+    paths: ["agent/endpoint/tests/win11/**", ".github/workflows/windows11-validation.yml"]
+permissions:
+  contents: read
+jobs:
+  win11:
+    runs-on: windows-11-arm
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: package.json
+      - name: 1 environment facts
+        shell: powershell
+        continue-on-error: true
+        run: .\agent\endpoint\tests\win11\Run-Win11Validation.ps1 -Only env -OutDir "$env:RUNNER_TEMP\w11"
+      - name: 2 System Protection and restore point
+        shell: powershell
+        continue-on-error: true
+        run: .\agent\endpoint\tests\win11\Run-Win11Validation.ps1 -Only sysprot -OutDir "$env:RUNNER_TEMP\w11"
+      - name: 3 private key NTFS ACL (F7)
+        shell: powershell
+        continue-on-error: true
+        run: .\agent\endpoint\tests\win11\Run-Win11Validation.ps1 -Only acl -OutDir "$env:RUNNER_TEMP\w11"
+      - name: 4 core (CNG, signed round trip, server verification, tamper)
+        shell: powershell
+        continue-on-error: true
+        run: .\agent\endpoint\tests\win11\Run-Win11Validation.ps1 -Only core -OutDir "$env:RUNNER_TEMP\w11"
+      - name: 5 the fixes (dns audio explorer slow printer update) with reject and approve
+        shell: powershell
+        continue-on-error: true
+        run: .\agent\endpoint\tests\win11\Run-Win11Validation.ps1 -Only fixes -OutDir "$env:RUNNER_TEMP\w11"
+      - name: 6 security and interruption
+        shell: powershell
+        continue-on-error: true
+        run: .\agent\endpoint\tests\win11\Run-Win11Validation.ps1 -Only sec -OutDir "$env:RUNNER_TEMP\w11"
+      - name: 7 network fix (reject only; execution is blocked on a CI runner)
+        shell: powershell
+        continue-on-error: true
+        run: .\agent\endpoint\tests\win11\Run-Win11Validation.ps1 -Only network -OutDir "$env:RUNNER_TEMP\w11"
+  sfc:
+    runs-on: windows-11-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: package.json
+      - name: sfc through the Agent (10-20 minutes)
+        shell: powershell
+        continue-on-error: true
+        run: |
+          .\agent\endpoint\tests\win11\Run-Win11Validation.ps1 -Only sysprot -OutDir "$env:RUNNER_TEMP\w11"
+          .\agent\endpoint\tests\win11\Run-Win11Validation.ps1 -Only sfc -OutDir "$env:RUNNER_TEMP\w11"

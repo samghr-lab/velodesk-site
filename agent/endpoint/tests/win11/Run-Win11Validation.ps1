@@ -1,0 +1,182 @@
+<# Windows 11 validation harness (TEST ONLY, isolated from production code). It never edits the Agent, the fixes, the trees or /demo.
+   It runs on a GitHub-hosted Windows 11 runner (a CI runner, NOT a VM owned by the owner, NO snapshot). Every result is printed as: [CLASS] id :: what :: detail
+   Classes: PASS / FAIL / BLOCKED / NOT_TESTED / INCONCLUSIVE / INFO.  Run in Windows PowerShell 5.1 as Administrator.
+   Sections (-Only): env, sysprot, acl, core, fixes, sec, sfc, network #>
+param([Parameter(Mandatory)][string]$Only,[Parameter(Mandatory)][string]$OutDir)
+$ErrorActionPreference='Continue'
+New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
+$root=(Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path
+$agent=Join-Path $root 'agent\endpoint\VeloDesk-EndpointAgent.ps1'
+$ps=(Get-Process -Id $PID).Path
+function Rec($id,$cls,$what,$detail){ Write-Host ("[{0}] {1} :: {2} :: {3}" -f $cls,$id,$what,$detail) }
+function Svc($n){ $s=Get-CimInstance Win32_Service -Filter "Name='$n'" -ErrorAction SilentlyContinue; if($s){ "{0}/{1}/pid={2}/start={3}" -f $n,$s.State,$s.ProcessId,$s.StartMode } else { "$n/absent" } }
+$tag='vdw11'; $runId='rn_'+('c'*32); $nonce=('M'*43); $dev='dv_'+('d'*32)
+function Run-Agent([string]$mode,[string]$answer,[string]$rule,[string]$out,[string]$extra=''){
+  $a=@('-NoProfile','-ExecutionPolicy','Bypass','-File',$agent,'-Mode',$mode,'-RestoreRule',$rule,'-KeyName',$tag,'-RunId',$runId,'-Nonce',$nonce,'-DeviceId',$dev,'-OutFile',$out)
+  if($extra){ $a+=($extra -split ' ') }
+  $o=$answer | & $ps @a 2>&1 | Out-String
+  return @{code=$LASTEXITCODE;out=$o}
+}
+function Ensure-Enroll{ $e=Join-Path $OutDir 'enroll.json'; if(-not (Test-Path $e)){ $null=('x' | & $ps -NoProfile -ExecutionPolicy Bypass -File $agent -Mode enroll -EnrollmentToken ('T'*43) -KeyName $tag -OutFile $e 2>&1) }; return $e }
+function Verify([string]$f,[string[]]$more=@()){ $e=Ensure-Enroll; $o=& node (Join-Path $root 'tools\verify-agent-result.mjs') $f $e @more 2>&1 | Out-String; return @{code=$LASTEXITCODE;out=$o.Trim()} }
+function RP-List{ (Get-ComputerRestorePoint -ErrorAction SilentlyContinue | Select-Object -Last 5 | ForEach-Object { "{0}:{1}" -f $_.SequenceNumber,$_.Description }) -join ' | ' }
+
+switch($Only){
+'env' {
+  $os=Get-CimInstance Win32_OperatingSystem; $cs=Get-CimInstance Win32_ComputerSystem
+  Rec 'ENV-01' 'INFO' 'operating system' ("{0} | version {1} | build {2} | ProductType={3} (1=client workstation, 3=server) | SKU={4} | arch={5}" -f $os.Caption,$os.Version,$os.BuildNumber,$os.ProductType,$os.OperatingSystemSKU,$os.OSArchitecture)
+  Rec 'ENV-02' 'INFO' 'hardware/virtualization' ("{0} {1} | HypervisorPresent={2} | RAM={3}GB | cpu={4}" -f $cs.Manufacturer,$cs.Model,$cs.HypervisorPresent,[math]::Round($cs.TotalPhysicalMemory/1GB,1),$env:PROCESSOR_ARCHITECTURE)
+  Rec 'ENV-03' 'INFO' 'PowerShell' ("5.1 host: {0} edition {1}" -f $PSVersionTable.PSVersion,$PSVersionTable.PSEdition)
+  $p7=Get-Command pwsh -ErrorAction SilentlyContinue; if($p7){ Rec 'ENV-04' 'INFO' 'PowerShell 7' ((& pwsh -NoProfile -Command '$PSVersionTable.PSVersion.ToString()') -join '') } else { Rec 'ENV-04' 'INFO' 'PowerShell 7' 'not found' }
+  Rec 'ENV-05' 'INFO' 'identity' ("{0} admin={1}" -f [Security.Principal.WindowsIdentity]::GetCurrent().Name,([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))
+  Rec 'ENV-06' 'INFO' 'node' ((& node --version) -join '')
+  try{ $t=Get-Tpm; Rec 'ENV-07' 'INFO' 'TPM' ("present={0} ready={1}" -f $t.TpmPresent,$t.TpmReady) }catch{ Rec 'ENV-07' 'INFO' 'TPM' "query failed: $($_.Exception.Message)" }
+  Rec 'ENV-08' 'INFO' 'services of interest' ((@('Audiosrv','Spooler','wuauserv','bits','VSS','srservice','WinDefend','TrustedInstaller') | ForEach-Object { Svc $_ }) -join ' ; ')
+  Rec 'ENV-09' 'INFO' 'explorer / session' ("explorer processes={0}; session id={1}; interactive={2}" -f @(Get-Process explorer -ErrorAction SilentlyContinue).Count,(Get-Process -Id $PID).SessionId,[Environment]::UserInteractive)
+  Rec 'ENV-10' 'INFO' 'network' ((Get-NetIPConfiguration | ForEach-Object { "{0} gw={1} dns={2}" -f $_.InterfaceAlias,($_.IPv4DefaultGateway.NextHop -join ','),($_.DNSServer.ServerAddresses -join ',') }) -join ' ; ')
+  Rec 'ENV-11' 'INFO' 'disk C:' ((Get-PSDrive C | ForEach-Object { "free={0}GB used={1}GB" -f [math]::Round($_.Free/1GB,1),[math]::Round($_.Used/1GB,1) }))
+}
+'sysprot' {
+  Rec 'SP-00' 'INFO' 'restore points BEFORE' (RP-List)
+  try{ Enable-ComputerRestore -Drive 'C:\' -ErrorAction Stop; Rec 'SP-01' 'PASS' 'Enable-ComputerRestore C:\' 'System Protection enabled' }catch{ Rec 'SP-01' 'FAIL' 'Enable-ComputerRestore C:\' $_.Exception.Message }
+  Rec 'SP-02' 'INFO' 'vssadmin resize' ((& vssadmin resize shadowstorage /for=C: /on=C: /maxsize=8GB 2>&1 | Out-String).Trim())
+  try{ Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore' -Name SystemRestorePointCreationFrequency -Value 0 -Type DWord -ErrorAction Stop; Rec 'SP-03' 'INFO' 'test-only setting' 'SystemRestorePointCreationFrequency=0 (so the 24h throttle does not hide a restore point on a throwaway runner)' }catch{ Rec 'SP-03' 'INFO' 'test-only setting' $_.Exception.Message }
+  try{ Checkpoint-Computer -Description 'VeloDesk-Win11-baseline' -RestorePointType MODIFY_SETTINGS -ErrorAction Stop; Rec 'SP-04' 'PASS' 'Checkpoint-Computer baseline' 'created' }catch{ Rec 'SP-04' 'FAIL' 'Checkpoint-Computer baseline' $_.Exception.Message }
+  Rec 'SP-05' 'INFO' 'restore points AFTER' (RP-List)
+  Rec 'SP-06' 'NOT_TESTED' 'restoring the machine from the restore point' 'a restore needs a reboot of the runner and cannot be driven or observed from inside one job; no VM snapshot exists on a GitHub-hosted runner'
+}
+'acl' {
+  $nodeOut=@{}
+  $locs=[ordered]@{ 'profile-temp'=$env:TEMP; 'runner-temp'=$env:RUNNER_TEMP; 'profile-documents'=[Environment]::GetFolderPath('MyDocuments'); 'c-root-folder'='C:\vd-keys' }
+  $pw='Vd!'+[guid]::NewGuid().ToString('N').Substring(0,14)+'aA1'
+  $sec=ConvertTo-SecureString $pw -AsPlainText -Force; $cred=$null
+  try{ if(Get-LocalUser vdtest -ErrorAction SilentlyContinue){ Remove-LocalUser vdtest }; New-LocalUser -Name vdtest -Password $sec -PasswordNeverExpires -AccountNeverExpires | Out-Null; $cred=New-Object System.Management.Automation.PSCredential('.\vdtest',$sec); Rec 'ACL-00' 'INFO' 'unprivileged local test user' 'vdtest created (standard user, not in Administrators)' }catch{ Rec 'ACL-00' 'INCONCLUSIVE' 'unprivileged local test user' $_.Exception.Message }
+  foreach($k in $locs.Keys){
+    $base=$locs[$k]; if(-not $base){ Rec "ACL-$k" 'INCONCLUSIVE' 'location' 'path not available'; continue }
+    $dir=Join-Path $base ('vd-key-'+[guid]::NewGuid().ToString('N').Substring(0,6)); New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    $g=& node (Join-Path $root 'tools\seal.mjs') --gen-key $dir 2>&1 | Out-String
+    $f=Join-Path $dir 'velodesk-manifest-private.pem'
+    if(-not (Test-Path $f)){ Rec "ACL-$k" 'FAIL' 'key generation by tools/seal.mjs' $g.Trim(); continue }
+    $acl=Get-Acl $f; $rows=@(); $exposed=@()
+    foreach($ace in $acl.Access){ try{ $sid=$ace.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value }catch{ $sid='?' }; $rows+=("{0}[{1}] {2} {3} inherited={4}" -f $ace.IdentityReference,$sid,$ace.AccessControlType,$ace.FileSystemRights,$ace.IsInherited)
+      if($ace.AccessControlType -eq 'Allow' -and $sid -in @('S-1-1-0','S-1-5-11','S-1-5-32-545') -and ($ace.FileSystemRights.ToString() -match 'Read|Modify|FullControl|Write')){ $exposed+=("{0}:{1}" -f $ace.IdentityReference,$ace.FileSystemRights) } }
+    Rec "ACL-$k-owner" 'INFO' "$f" ("owner={0}" -f $acl.Owner)
+    Rec "ACL-$k-icacls" 'INFO' 'icacls output' ((& icacls $f 2>&1 | Out-String) -replace "\s+"," ")
+    Rec "ACL-$k-aces" 'INFO' 'ACEs' ($rows -join ' || ')
+    if($exposed.Count){ Rec "ACL-$k-exposure" 'FAIL' 'broad principals (Everyone / Authenticated Users / Users) can read the private key by ACL' ($exposed -join ', ') } else { Rec "ACL-$k-exposure" 'PASS' 'no Everyone / Authenticated Users / Users ACE grants access to the key file' 'ACL only; see the live access test next' }
+    if($cred){
+      $probe=Join-Path $OutDir ("probe-$k.txt"); Remove-Item $probe -ErrorAction SilentlyContinue
+      $cmd="try{ `$t=Get-Content -LiteralPath '$f' -TotalCount 1 -ErrorAction Stop; 'READABLE' }catch{ 'DENIED: '+`$_.Exception.GetType().Name }"
+      try{ $p=Start-Process -FilePath powershell.exe -ArgumentList @('-NoProfile','-Command',$cmd) -Credential $cred -WorkingDirectory $env:SystemRoot -RedirectStandardOutput $probe -RedirectStandardError (Join-Path $OutDir "probe-$k.err") -Wait -PassThru -NoNewWindow -ErrorAction Stop
+        $res=(Get-Content $probe -ErrorAction SilentlyContinue) -join ' '; $err=(Get-Content (Join-Path $OutDir "probe-$k.err") -ErrorAction SilentlyContinue) -join ' '
+        if($res -match 'READABLE'){ Rec "ACL-$k-live" 'FAIL' 'a standard user can READ the private key file' "location=$k" }
+        elseif($res -match 'DENIED'){ Rec "ACL-$k-live" 'PASS' 'a standard user is DENIED reading the private key file' $res }
+        else { Rec "ACL-$k-live" 'INCONCLUSIVE' 'live access test produced no verdict' ("out=[$res] err=[$err] exit=$($p.ExitCode)") }
+      }catch{ Rec "ACL-$k-live" 'INCONCLUSIVE' 'live access test could not run' $_.Exception.Message }
+    } else { Rec "ACL-$k-live" 'INCONCLUSIVE' 'live access test' 'no test user' }
+    $nodeOut[$k]=$f
+  }
+  Rec 'ACL-90' 'INFO' 'device key (CNG)' 'the Agent device key is a user-scope CNG key (ExportPolicy None, verified in the core step); its protection comes from the per-user key store ACLs, which this step does not enumerate'
+  Rec 'ACL-91' 'INFO' 'chmod is NOT evidence' 'seal.mjs writes mode 0o600, which Node ignores on NTFS; the verdicts above rest on ACLs and a live access test only'
+  Get-LocalUser vdtest -ErrorAction SilentlyContinue | Remove-LocalUser -ErrorAction SilentlyContinue
+}
+'core' {
+  $o=& $ps -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'agent\endpoint\tests\Test-AgentWindows.ps1') -OutDir (Join-Path $OutDir 'vd-win') 2>&1 | Out-String
+  Write-Host $o; Rec 'CORE-01' $(if($LASTEXITCODE -eq 0){'PASS'}else{'FAIL'}) 'Test-AgentWindows.ps1 (CNG key, signed round trip, e2e cancel/dns/printer, service guard)' "exit=$LASTEXITCODE"
+  $d=Join-Path $OutDir 'vd-win'
+  $v=@( @('cng-signed.json','pub.pem',@()), @('e2e-cancel.json','enroll.json',@('--expect-status','cancelled')), @('e2e-dns.json','enroll.json',@('--expect-status','completed')) )
+  foreach($x in $v){ $r=& node (Join-Path $root 'tools\verify-agent-result.mjs') (Join-Path $d $x[0]) (Join-Path $d $x[1]) @($x[2]) 2>&1 | Out-String; Rec "CORE-V-$($x[0])" $(if($LASTEXITCODE -eq 0){'PASS'}else{'FAIL'}) 'Node verification of a Windows-produced result' $r.Trim() }
+  foreach($rule in 'log_override','block'){ $f=Join-Path $d $(if($rule -eq 'block'){'e2e-printer-block.json'}else{'e2e-printer.json'}); $r=& node (Join-Path $root 'tools\verify-agent-result.mjs') $f (Join-Path $d 'enroll.json') --rule $rule --require-restore-evidence 2>&1 | Out-String; Rec "CORE-V-printer-$rule" $(if($LASTEXITCODE -eq 0){'PASS'}else{'FAIL'}) 'Node verification (printer, restore evidence required)' $r.Trim() }
+  # tamper / wrong key (real Windows-produced bytes, server verifier)
+  $src=Join-Path $d 'e2e-dns.json'; $txt=[IO.File]::ReadAllText($src)
+  $t1=Join-Path $OutDir 'tampered.json'; [IO.File]::WriteAllText($t1,$txt.Replace('"completed"','"cancelled"'))
+  $r=& node (Join-Path $root 'tools\verify-agent-result.mjs') $t1 (Join-Path $d 'enroll.json') 2>&1 | Out-String; Rec 'CORE-T-01' $(if($LASTEXITCODE -ne 0){'PASS'}else{'FAIL'}) 'a result changed after signing is REJECTED by the server verifier' ("exit=$LASTEXITCODE "+$r.Trim())
+  $r=& node (Join-Path $root 'tools\verify-agent-result.mjs') $src (Join-Path $d 'pub.pem') 2>&1 | Out-String; Rec 'CORE-T-02' $(if($LASTEXITCODE -ne 0){'PASS'}else{'FAIL'}) 'a result checked against ANOTHER device key (cng-signed key, not the enrolled one) is REJECTED' ("exit=$LASTEXITCODE "+$r.Trim())
+}
+'fixes' {
+  Rec 'FX-00' 'INFO' 'restore points available to the Agent' (RP-List)
+  $e=Ensure-Enroll
+  function Check-Run($id,$res,$out,$rule){ $ok=Test-Path $out; $j=$null; if($ok){ $j=Get-Content $out -Raw | ConvertFrom-Json }
+    $v=if($ok){ Verify $out @('--rule',$rule) } else { @{code=-1;out='no result file'} }
+    Rec "$id-result" $(if($ok -and $v.code -eq 0){'PASS'}else{'FAIL'}) 'Agent exit / signed result verified by server code' ("agent exit={0}; outcome={1}; restorePoint={2}; verify={3}" -f $res.code,$j.outcome,$j.restorePoint.status,$v.out)
+    return $j }
+  # ---- dns
+  $null=Resolve-DnsName example.com -ErrorAction SilentlyContinue; $null=Resolve-DnsName github.com -ErrorAction SilentlyContinue
+  $c0=@(Get-DnsClientCache -ErrorAction SilentlyContinue).Count; $gw=(Get-NetIPConfiguration | Where-Object IPv4DefaultGateway | Select-Object -First 1).IPv4DefaultGateway.NextHop
+  Rec 'FX-dns-pre' 'INFO' 'state before' ("dns cache entries={0}; gateway={1}; ping gw={2}; resolve={3}; tcp1.1.1.1:443={4}" -f $c0,$gw,$(if($gw){Test-Connection $gw -Count 1 -Quiet -ErrorAction SilentlyContinue}else{'n/a'}),[bool](Resolve-DnsName example.com -ErrorAction SilentlyContinue),(Test-NetConnection 1.1.1.1 -Port 443 -WarningAction SilentlyContinue).TcpTestSucceeded)
+  $o=Join-Path $OutDir 'dns-no.json'; $r=Run-Agent 'dns' 'no' 'block' $o; Rec 'FX-dns-reject' $(if($r.code -eq 2 -and -not (Test-Path $o) -or $r.code -eq 2){'PASS'}else{'FAIL'}) 'answering NO: nothing runs' ("exit=$($r.code); cache entries after={0}" -f @(Get-DnsClientCache -ErrorAction SilentlyContinue).Count)
+  $o=Join-Path $OutDir 'dns-yes.json'; $r=Run-Agent 'dns' 'YES' 'block' $o; $null=Check-Run 'FX-dns' $r $o 'block'
+  $c1=@(Get-DnsClientCache -ErrorAction SilentlyContinue).Count
+  Rec 'FX-dns-effect' $(if($c1 -lt $c0){'PASS'}else{'INCONCLUSIVE'}) 'the DNS cache really shrank' "before=$c0 after=$c1"
+  Rec 'FX-dns-post' 'INFO' 'independent network probes AFTER (NOT an Agent feature)' ("resolve={0}; tcp1.1.1.1:443={1}; ping gw={2}" -f [bool](Resolve-DnsName example.com -ErrorAction SilentlyContinue),(Test-NetConnection 1.1.1.1 -Port 443 -WarningAction SilentlyContinue).TcpTestSucceeded,$(if($gw){Test-Connection $gw -Count 1 -Quiet -ErrorAction SilentlyContinue}else{'n/a'}))
+  # ---- audio
+  $b=Svc 'Audiosrv'; $o=Join-Path $OutDir 'audio-no.json'; $r=Run-Agent 'audio' 'no' 'block' $o; Rec 'FX-audio-reject' $(if($r.code -eq 2 -and (Svc 'Audiosrv') -eq $b){'PASS'}else{'FAIL'}) 'answering NO: service untouched' "exit=$($r.code) before=$b after=$(Svc 'Audiosrv')"
+  $o=Join-Path $OutDir 'audio-yes.json'; $b=Svc 'Audiosrv'; $r=Run-Agent 'audio' 'YES' 'block' $o; $j=Check-Run 'FX-audio' $r $o 'block'; $a=Svc 'Audiosrv'
+  Rec 'FX-audio-effect' $(if($b -ne $a -and $a -match 'Running'){'PASS'}elseif($a -match 'Running'){'INCONCLUSIVE'}else{'FAIL'}) 'Audiosrv restarted (PID changed) and is Running' "before=$b after=$a"
+  # ---- explorer
+  $n0=@(Get-Process explorer -ErrorAction SilentlyContinue).Count; $o=Join-Path $OutDir 'explorer-yes.json'; $r=Run-Agent 'explorer' 'YES' 'block' $o; $j=Check-Run 'FX-explorer' $r $o 'block'; Start-Sleep 4
+  Rec 'FX-explorer-effect' $(if($n0 -eq 0){'BLOCKED'}else{'INFO'}) 'explorer restart' ("explorer processes before={0} after={1}. If 0 before: this CI session has no desktop shell, so the fix has nothing real to act on" -f $n0,@(Get-Process explorer -ErrorAction SilentlyContinue).Count)
+  # ---- slow
+  $canary=1..5 | ForEach-Object { $p=Join-Path $env:TEMP "vd-canary-$_.tmp"; Set-Content $p 'x'; $p }; $docs=Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'vd-user-doc.txt'; Set-Content $docs 'keep me'
+  $o=Join-Path $OutDir 'slow-no.json'; $r=Run-Agent 'slow' 'no' 'block' $o; Rec 'FX-slow-reject' $(if($r.code -eq 2 -and (Test-Path $canary[0])){'PASS'}else{'FAIL'}) 'answering NO: TEMP files untouched' "exit=$($r.code)"
+  $o=Join-Path $OutDir 'slow-yes.json'; $r=Run-Agent 'slow' 'YES' 'block' $o; $j=Check-Run 'FX-slow' $r $o 'block'
+  Rec 'FX-slow-effect' $(if(-not (Test-Path $canary[0]) -and (Test-Path $docs)){'PASS'}else{'FAIL'}) 'TEMP canaries deleted AND a user document outside TEMP kept' ("canary exists={0}; document exists={1}" -f (Test-Path $canary[0]),(Test-Path $docs))
+  Remove-Item $docs -ErrorAction SilentlyContinue
+  # ---- printer (spooler)
+  $spool=Join-Path $env:windir 'System32\spool\PRINTERS'; $cf=Join-Path $spool 'vd-canary.SPL'; $b=Svc 'Spooler'
+  $o=Join-Path $OutDir 'printer-no.json'; Set-Content $cf 'x' -ErrorAction SilentlyContinue; $r=Run-Agent 'printer' 'no' 'block' $o; Rec 'FX-printer-reject' $(if($r.code -eq 2 -and (Test-Path $cf)){'PASS'}else{'FAIL'}) 'answering NO: spool file and service untouched' "exit=$($r.code) spoolfile=$(Test-Path $cf) svc=$(Svc 'Spooler')"
+  $o=Join-Path $OutDir 'printer-yes.json'; Set-Content $cf 'x' -ErrorAction SilentlyContinue; $r=Run-Agent 'printer' 'YES' 'block' $o; $j=Check-Run 'FX-printer' $r $o 'block'
+  Rec 'FX-printer-effect' $(if(-not (Test-Path $cf) -and (Svc 'Spooler') -match 'Running'){'PASS'}else{'FAIL'}) 'spool file removed and Spooler Running again' ("before={0} after={1} spoolfile={2}" -f $b,(Svc 'Spooler'),(Test-Path $cf))
+  Rec 'FX-printer-rp' 'INFO' 'restore point under rule block' ("signed result restorePoint=$($j.restorePoint.status); list: "+(RP-List))
+  # ---- update
+  $b=(Svc 'wuauserv')+' ; '+(Svc 'bits'); $o=Join-Path $OutDir 'update-no.json'; $r=Run-Agent 'update' 'no' 'block' $o; Rec 'FX-update-reject' $(if($r.code -eq 2){'PASS'}else{'FAIL'}) 'answering NO' "exit=$($r.code)"
+  $o=Join-Path $OutDir 'update-yes.json'; $r=Run-Agent 'update' 'YES' 'block' $o; $j=Check-Run 'FX-update' $r $o 'block'; $a=(Svc 'wuauserv')+' ; '+(Svc 'bits')
+  Rec 'FX-update-effect' 'INFO' 'update services before/after' "before=[$b] after=[$a] (a stopped/disabled service on the image may legitimately stay stopped)"
+  Get-Content (Join-Path ([Environment]::GetFolderPath('Desktop')) 'VeloDesk-Log.txt') -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "AGENT-LOG $_" }
+}
+'sec' {
+  $e=Ensure-Enroll
+  # expired start window (the Agent's own start gate; the server remains the real judge)
+  $o=Join-Path $OutDir 'expired.json'; $past=(Get-Date).ToUniversalTime().AddMinutes(-30).ToString("yyyy-MM-ddTHH:mm:ssZ")
+  $r=Run-Agent 'dns' 'YES' 'block' $o "-ExpiresAt $past"; Rec 'SEC-01' $(if($r.code -eq 2){'PASS'}else{'FAIL'}) 'start window already expired: the Agent refuses to start (exit 2 cancelled)' ("exit=$($r.code) result file exists=$(Test-Path $o)")
+  # malformed / missing credentials for a run
+  $r=('YES' | & $ps -NoProfile -ExecutionPolicy Bypass -File $agent -Mode dns -OutFile (Join-Path $OutDir 'nocred.json') 2>&1 | Out-String); Rec 'SEC-02' $(if($LASTEXITCODE -ne 0 -and -not (Test-Path (Join-Path $OutDir 'nocred.json'))){'PASS'}else{'FAIL'}) 'a repair without RunId/Nonce/DeviceId is refused' ("exit=$LASTEXITCODE "+($r -replace "\s+"," ").Trim())
+  # unprivileged user running an admin fix
+  $pw='Vd!'+[guid]::NewGuid().ToString('N').Substring(0,14)+'aA1'; $sec=ConvertTo-SecureString $pw -AsPlainText -Force
+  try{ if(Get-LocalUser vdtest2 -ErrorAction SilentlyContinue){ Remove-LocalUser vdtest2 }; New-LocalUser -Name vdtest2 -Password $sec -PasswordNeverExpires | Out-Null; $cred=New-Object System.Management.Automation.PSCredential('.\vdtest2',$sec)
+    $pub='C:\vd-agent-copy'; New-Item -ItemType Directory -Force $pub | Out-Null; Copy-Item $agent $pub -Force; & icacls $pub /grant 'Users:(OI)(CI)RX' | Out-Null; $of=Join-Path $pub 'out.txt'
+    $aa=@('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $pub 'VeloDesk-EndpointAgent.ps1'),'-Mode','sfc','-RunId',$runId,'-Nonce',$nonce,'-DeviceId',$dev,'-KeyName','vdtest2key','-OutFile',(Join-Path $pub 'r.json'))
+    $p=Start-Process powershell.exe -ArgumentList $aa -Credential $cred -WorkingDirectory $env:SystemRoot -RedirectStandardOutput $of -RedirectStandardError (Join-Path $pub 'err.txt') -Wait -PassThru -NoNewWindow -ErrorAction Stop
+    $txt=(Get-Content $of -ErrorAction SilentlyContinue) -join ' '; Rec 'SEC-03' $(if($p.ExitCode -eq 3 -or $txt -match 'Administrator'){'PASS'}else{'INCONCLUSIVE'}) 'a standard user running an Administrator fix (sfc) is stopped, nothing changed' ("exit=$($p.ExitCode) out=$txt err="+((Get-Content (Join-Path $pub 'err.txt') -ErrorAction SilentlyContinue) -join ' '))
+  }catch{ Rec 'SEC-03' 'INCONCLUSIVE' 'standard-user run' $_.Exception.Message }
+  Get-LocalUser vdtest2 -ErrorAction SilentlyContinue | Remove-LocalUser -ErrorAction SilentlyContinue
+  # process killed mid-run: printer, kill the Agent as soon as the Spooler is stopped
+  $b=Svc 'Spooler'; Set-Content (Join-Path $env:windir 'System32\spool\PRINTERS\vd-kill.SPL') 'x' -ErrorAction SilentlyContinue
+  $pa=@('-NoProfile','-ExecutionPolicy','Bypass','-File',$agent,'-Mode','printer','-RestoreRule','log_override','-KeyName',$tag,'-RunId',$runId,'-Nonce',$nonce,'-DeviceId',$dev,'-OutFile',(Join-Path $OutDir 'killed.json'))
+  $psi=New-Object Diagnostics.ProcessStartInfo $ps; $psi.Arguments=($pa | ForEach-Object { '"'+$_+'"' }) -join ' '; $psi.RedirectStandardInput=$true; $psi.UseShellExecute=$false; $psi.CreateNoWindow=$true
+  $pr=[Diagnostics.Process]::Start($psi); $pr.StandardInput.WriteLine('YES'); $pr.StandardInput.Close(); $hit=$false; $t0=Get-Date
+  while(((Get-Date)-$t0).TotalSeconds -lt 60 -and -not $pr.HasExited){ if((Get-Service Spooler).Status -eq 'Stopped'){ Stop-Process -Id $pr.Id -Force; $hit=$true; break }; Start-Sleep -Milliseconds 20 }
+  Start-Sleep 3; $after=Svc 'Spooler'
+  if($hit){ Rec 'SEC-04' $(if($after -match 'Running'){'PASS'}else{'FAIL'}) 'Agent killed while the Spooler was stopped: is the service back?' "before=$b after=$after killedWhileStopped=True result file=$(Test-Path (Join-Path $OutDir 'killed.json'))" }
+  else { Rec 'SEC-04' 'INCONCLUSIVE' 'kill during the stop window' "the stopped window was too short to hit (before=$b after=$after). Not counted as a pass" }
+  $s=Get-Service Spooler; if($s.Status -ne 'Running'){ Start-Service Spooler }
+  Rec 'SEC-05' 'NOT_TESTED' 'approval / nonce replay / expired approval / audit failure on the machine' 'the Agent has no server channel; these controls live in the server code (Node) and are tested there as simulation only'
+  Rec 'SEC-06' 'NOT_TESTED' 'reboot during a long operation' 'a runner reboot ends the job; not driveable from inside it'
+}
+'sfc' {
+  $b=Get-Date; $o=Join-Path $OutDir 'sfc-yes.json'; $r=Run-Agent 'sfc' 'YES' 'block' $o
+  $mins=[math]::Round(((Get-Date)-$b).TotalMinutes,1)
+  $res=$null; if(Test-Path $o){ $res=Get-Content $o -Raw | ConvertFrom-Json }
+  $v=if(Test-Path $o){ Verify $o @('--rule','block') } else { @{code=-1;out='no result file'} }
+  Rec 'FX-sfc-result' $(if($v.code -eq 0){'PASS'}else{'FAIL'}) 'sfc /scannow through the Agent: signed result verified by server code' ("minutes={0}; agent exit={1}; outcome={2}; restorePoint={3}; steps={4}; verify={5}" -f $mins,$r.code,$res.outcome,$res.restorePoint.status,(($res.steps | ForEach-Object { "$($_.tool):$($_.exitCode)" }) -join ','),$v.out)
+  $cbs='C:\Windows\Logs\CBS\CBS.log'; if(Test-Path $cbs){ Get-Content $cbs -Tail 400 | Select-String -Pattern 'SR\]|Verify complete|corrupt|repair' | Select-Object -Last 12 | ForEach-Object { Write-Host "CBS $_" } }
+  Rec 'FX-sfc-evidence' 'INFO' 'independent check' 'CBS.log tail printed above (Windows evidence, not the Agent claim)'
+}
+'network' {
+  $o=Join-Path $OutDir 'network-no.json'; $b=(Get-NetIPConfiguration | ForEach-Object { "{0}:{1}" -f $_.InterfaceAlias,($_.IPv4Address.IPAddress -join ',') }) -join ';'
+  $r=Run-Agent 'network' 'no' 'block' $o; $a=(Get-NetIPConfiguration | ForEach-Object { "{0}:{1}" -f $_.InterfaceAlias,($_.IPv4Address.IPAddress -join ',') }) -join ';'
+  Rec 'FX-network-reject' $(if($r.code -eq 2 -and $a -eq $b){'PASS'}else{'FAIL'}) 'answering NO: network configuration untouched' "exit=$($r.code) before=[$b] after=[$a]"
+  Rec 'FX-network-run' 'BLOCKED' 'executing the network fix (ipconfig /release + winsock reset)' 'it would cut the runner from GitHub and kill the job, and winsock reset needs a reboot; no isolated network or VM snapshot exists here. NOT executed'
+  Rec 'FX-network-gap' 'INFO' 'post-repair network verification' 'the Agent has none (no gateway ping, no DNS resolution, no IP test): documented gap, nothing added'
+}
+}

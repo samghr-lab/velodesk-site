@@ -16,7 +16,7 @@ export function lint(name, src) {
   if (/\$\{\{\s*secrets\./.test(t) || /\bsecrets:\s*inherit/.test(t)) out.push("secrets are not used in these workflows");
   const runsOn = [...t.matchAll(/^\s+runs-on:\s*(.+)$/gm)].map((m) => m[1].trim());
   if (!runsOn.length) out.push("no jobs");
-  for (const r of runsOn) if (r !== "windows-2025") out.push("runs-on must be windows-2025, got " + r);
+  for (const r of runsOn) if (r !== "windows-2025" && !(name === "windows11-validation.yml" && r === "windows-11-arm")) out.push("runs-on must be windows-2025, got " + r);   // the ONE documented exception: Windows 11 client exists on hosted runners only as windows-11-arm
   const jobs = t.split(/^jobs:\s*$/m)[1] || "", heads = [...jobs.matchAll(/^  ([A-Za-z0-9_-]+):\s*$/gm)];
   if (heads.length !== runsOn.length) out.push("jobs vs runs-on count mismatch");
   heads.forEach((h, i) => { const body = jobs.slice(h.index, i + 1 < heads.length ? heads[i + 1].index : undefined); const m = body.match(/^\s+timeout-minutes:\s*(\d+)\s*$/m); if (!m || +m[1] < 1 || +m[1] > 60) out.push("job " + h[1] + " needs timeout-minutes 1..60"); });
@@ -36,6 +36,7 @@ test("WP-02 the linter itself rejects each violation (mutation check on the rule
   const good = fs.readFileSync(path.join(DIR, "windows-package.yml"), "utf8"), sha = "11bd71901bbe5b1630ceea73d27597364c9af683";
   assert.deepEqual(lint("g", good), []);
   const bad = (a, b) => assert.notDeepEqual(lint("b", good.replace(a, b)), [], a + " -> " + b);
+  assert.notDeepEqual(lint("b", good.replace("runs-on: windows-2025", "runs-on: windows-11-arm")), [], "windows-11-arm is allowed only in windows11-validation.yml");
   bad("runs-on: windows-2025", "runs-on: windows-latest"); bad("runs-on: windows-2025", "runs-on: ubuntu-latest");
   bad("timeout-minutes: 40", "timeout-minutes: 0"); bad("    timeout-minutes: 40\n", ""); bad("timeout-minutes: 40", "timeout-minutes: 600");
   bad("actions/checkout@" + sha, "actions/checkout@v4"); bad("actions/checkout@" + sha, "actions/checkout@" + sha.slice(0, 39));
