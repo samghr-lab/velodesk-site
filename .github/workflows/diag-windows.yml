@@ -1,0 +1,48 @@
+# Diagnostic only (manual). Runs the steps that the main workflow skipped after the first failure, and prints the raw output of the failing 5.1 scenario. No deployment, no secrets, read-only token.
+name: diag-windows
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  diag:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: package.json
+      - name: Environment facts (real Windows)
+        shell: powershell
+        run: |
+          $PSVersionTable | Out-String
+          (Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,BuildNumber,OSArchitecture | Format-List | Out-String)
+          [Security.Principal.WindowsIdentity]::GetCurrent().Name
+          ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+          [Environment]::Version.ToString()
+          Get-Command Checkpoint-Computer,Get-ComputerRestorePoint,Set-Clipboard -ErrorAction SilentlyContinue | Select-Object Name,Source | Format-Table | Out-String
+      - name: Scenario S01 raw output under Windows PowerShell 5.1
+        shell: powershell
+        continue-on-error: true
+        run: |
+          $o = "$env:RUNNER_TEMP\s01"
+          .\agent\endpoint\tests\Run-AgentScenario.ps1 -Id S01 -OutDir $o 2>&1 | Out-String
+          "exit=$LASTEXITCODE"
+          Get-ChildItem $o -ErrorAction SilentlyContinue | Out-String
+      - name: Windows-only tests (real CNG key, restore point, service guard, end to end)
+        shell: powershell
+        continue-on-error: true
+        run: .\agent\endpoint\tests\Test-AgentWindows.ps1 -OutDir "$env:RUNNER_TEMP\vd-win"
+      - uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3
+        if: always()
+        with:
+          name: vd-diag
+          path: |
+            ${{ runner.temp }}\vd-win
+            ${{ runner.temp }}\s01
+          retention-days: 7
