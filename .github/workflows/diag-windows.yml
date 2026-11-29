@@ -33,7 +33,8 @@ jobs:
         continue-on-error: true
         run: |
           $o = "$env:RUNNER_TEMP\s01"
-          .\agent\endpoint\tests\Run-AgentScenario.ps1 -Id S01 -OutDir $o 2>&1 | Out-String
+          try { .\agent\endpoint\tests\Run-AgentScenario.ps1 -Id S01 -OutDir $o 2>&1 | Out-String }
+          catch { "CAUGHT: " + $_.Exception.Message; "LINE: " + $_.InvocationInfo.ScriptLineNumber + " :: " + $_.InvocationInfo.Line; $_.ScriptStackTrace }
           "exit=$LASTEXITCODE"
           Get-ChildItem $o -ErrorAction SilentlyContinue | Out-String
       - name: Windows-only tests (real CNG key, restore point, service guard, end to end)
