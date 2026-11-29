@@ -1,0 +1,58 @@
+# Non-interactive part of the release package, on a REAL Windows runner. Nothing here deploys, nothing uses a secret, the token is read-only.
+# STATUS: written in a Linux container; this workflow has NEVER run. Until it has run green on GitHub, nothing says the suite or the signing path works on Windows.
+# The signing REHEARSAL uses a THROWAWAY certificate created on the runner (root + leaf, discarded with the runner). It proves the script's mechanics (-Release path, agent COPY, post-sign verification),
+# NOT your key and NOT trust: a throwaway chain is expected to be reported as untrusted ("UnknownError") by Windows. Your real key is used only by you, on your PC, at release.
+# Actions are pinned to full commit SHAs reused from endpoint-agent.yml (not re-verified against GitHub in the session that wrote this file).
+name: windows-package
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ["agent/**", "tools/**", "lib/**", "tests/**", "public/**", ".github/workflows/windows-package.yml"]
+permissions:
+  contents: read
+jobs:
+  non-interactive:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: package.json   # no lockfile in this repo; the file is only the cache key. No npm install: Node built-ins only.
+      - name: Full Node test suite on Windows (PowerShell 7 parity tests must RUN, not skip)
+        shell: pwsh
+        env:
+          VELODESK_REQUIRE_PWSH: "1"
+        run: node --test "tests/*.test.mjs"
+      - name: Agent data block is in step with lib/fix
+        shell: pwsh
+        run: node tools/build-endpoint-agent.mjs --check
+      - name: Signing script refuses without an owner key (release mode, no key source)
+        shell: powershell
+        run: |
+          & powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\Sign-VeloDesk.ps1 -Release
+          if ($LASTEXITCODE -ne 2) { throw "expected exit 2 (refused), got $LASTEXITCODE" }
+          if (Test-Path .\dist) { throw "nothing may be produced by a refused run" }
+      - name: Signing rehearsal with a throwaway certificate chain (release mode, agent copy, post-sign verification)
+        shell: powershell
+        run: |
+          $root = New-SelfSignedCertificate -Subject "CN=VD Rehearsal Root" -KeyUsage CertSign,CRLSign -TextExtension @("2.5.29.19={text}CA=true") -CertStoreLocation Cert:\CurrentUser\My -NotAfter (Get-Date).AddDays(3)
+          $leaf = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=VD Rehearsal Owner" -Signer $root -CertStoreLocation Cert:\CurrentUser\My -NotAfter (Get-Date).AddDays(2)
+          # the leaf lives 2 days: the script requires 30, so the rehearsal first proves the REFUSAL, then re-issues a long-lived one
+          & powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\Sign-VeloDesk.ps1 -Release -Thumbprint $leaf.Thumbprint -TimestampServer ""
+          if ($LASTEXITCODE -ne 2) { throw "expected exit 2 for a short-lived certificate, got $LASTEXITCODE" }
+          $leaf2 = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=VD Rehearsal Owner" -Signer $root -CertStoreLocation Cert:\CurrentUser\My -NotAfter (Get-Date).AddDays(40)
+          $before = (Get-FileHash .\agent\endpoint\VeloDesk-EndpointAgent.ps1 -Algorithm SHA256).Hash
+          & powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\Sign-VeloDesk.ps1 -Release -Thumbprint $leaf2.Thumbprint -IncludeAgent -TimestampServer ""
+          # a throwaway chain is untrusted, so the script's own verification may report UnknownError as 'verified' (hash + signer correct) but must never exit 3 for HashMismatch
+          if ($LASTEXITCODE -ne 0) { throw "signing rehearsal failed with exit $LASTEXITCODE" }
+          if ((Get-FileHash .\agent\endpoint\VeloDesk-EndpointAgent.ps1 -Algorithm SHA256).Hash -ne $before) { throw "the Agent SOURCE must stay byte-identical; only dist\agent\ is signed" }
+          $s = Get-AuthenticodeSignature .\dist\agent\VeloDesk-EndpointAgent.ps1
+          if ($s.SignerCertificate.Thumbprint -ne $leaf2.Thumbprint) { throw "the Agent copy is not signed by the rehearsal certificate" }
+          if ("$($s.Status)" -in @("HashMismatch","NotSigned")) { throw "bad signature status: $($s.Status)" }
+          Write-Host "rehearsal ok; signature status on a throwaway chain: $($s.Status)"
+          Get-ChildItem Cert:\CurrentUser\My | Where-Object { $_.Subject -like "CN=VD Rehearsal*" } | Remove-Item -Force
