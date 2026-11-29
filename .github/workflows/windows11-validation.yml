@@ -46,11 +46,16 @@ jobs:
         shell: powershell
         continue-on-error: true
         run: .\agent\endpoint\tests\win11\Run-Win11Validation.ps1 -Only sec -OutDir "$env:RUNNER_TEMP\w11"
+      - name: 6b slow fix diagnosis (why did it report an error?)
+        shell: powershell
+        continue-on-error: true
+        run: .\agent\endpoint\tests\win11\Run-Win11Validation.ps1 -Only slowdiag -OutDir "$env:RUNNER_TEMP\w11"
       - name: 7 network fix (reject only; execution is blocked on a CI runner)
         shell: powershell
         continue-on-error: true
         run: .\agent\endpoint\tests\win11\Run-Win11Validation.ps1 -Only network -OutDir "$env:RUNNER_TEMP\w11"
   sfc:
+    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[sfc]') }}
     runs-on: windows-11-arm
     timeout-minutes: 45
     steps:

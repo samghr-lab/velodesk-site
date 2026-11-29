@@ -172,6 +172,17 @@ switch($Only){
   $cbs='C:\Windows\Logs\CBS\CBS.log'; if(Test-Path $cbs){ Get-Content $cbs -Tail 400 | Select-String -Pattern 'SR\]|Verify complete|corrupt|repair' | Select-Object -Last 12 | ForEach-Object { Write-Host "CBS $_" } }
   Rec 'FX-sfc-evidence' 'INFO' 'independent check' 'CBS.log tail printed above (Windows evidence, not the Agent claim)'
 }
+'slowdiag' {
+  $canary=1..5 | ForEach-Object { $p=Join-Path $env:TEMP "vd-canary-$_.tmp"; Set-Content $p 'x'; $p }
+  $held=Join-Path $env:TEMP 'vd-locked.tmp'; $fs=[IO.File]::Open($held,'Create','ReadWrite','None'); $fs.WriteByte(1)
+  $left0=@(Get-ChildItem $env:TEMP -Force -ErrorAction SilentlyContinue).Count
+  $o=Join-Path $OutDir 'slow-diag.json'; $r=Run-Agent 'slow' 'YES' 'block' $o
+  Write-Host "AGENT-CONSOLE-BEGIN"; Write-Host $r.out; Write-Host "AGENT-CONSOLE-END"
+  if(Test-Path $o){ Write-Host "RESULT-JSON $(Get-Content $o -Raw)" }
+  $fs.Close()
+  Rec 'SLOWDIAG-01' 'INFO' 'slow with one file held open by a process (like a running app would)' ("agent exit={0}; TEMP items before={1} after={2}; locked file still there={3}; canaries remaining={4}" -f $r.code,$left0,@(Get-ChildItem $env:TEMP -Force -ErrorAction SilentlyContinue).Count,(Test-Path $held),@($canary | Where-Object { Test-Path $_ }).Count)
+  Remove-Item $held -ErrorAction SilentlyContinue
+}
 'network' {
   $o=Join-Path $OutDir 'network-no.json'; $b=(Get-NetIPConfiguration | ForEach-Object { "{0}:{1}" -f $_.InterfaceAlias,($_.IPv4Address.IPAddress -join ',') }) -join ';'
   $r=Run-Agent 'network' 'no' 'block' $o; $a=(Get-NetIPConfiguration | ForEach-Object { "{0}:{1}" -f $_.InterfaceAlias,($_.IPv4Address.IPAddress -join ',') }) -join ';'
