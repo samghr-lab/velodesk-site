@@ -27,17 +27,21 @@ jobs:
         shell: pwsh
         env:
           VELODESK_REQUIRE_PWSH: "1"
+          VD_SKIP_BROWSER: "1"   # no Chromium/Playwright on this job: the browser tests are SKIPPED ON PURPOSE (printed, not silent), not passed
         run: node --test "tests/*.test.mjs"
       - name: Agent data block is in step with lib/fix
+        if: ${{ !cancelled() }}   # still run after a red suite step: these are independent checks
         shell: pwsh
         run: node tools/build-endpoint-agent.mjs --check
       - name: Signing script refuses without an owner key (release mode, no key source)
+        if: ${{ !cancelled() }}   # still run after a red suite step: these are independent checks
         shell: powershell
         run: |
           & powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\Sign-VeloDesk.ps1 -Release
           if ($LASTEXITCODE -ne 2) { throw "expected exit 2 (refused), got $LASTEXITCODE" }
           if (Test-Path .\dist) { throw "nothing may be produced by a refused run" }
       - name: Signing rehearsal with a throwaway certificate chain (release mode, agent copy, post-sign verification)
+        if: ${{ !cancelled() }}   # still run after a red suite step: these are independent checks
         shell: powershell
         run: |
           $root = New-SelfSignedCertificate -Subject "CN=VD Rehearsal Root" -KeyUsage CertSign,CRLSign -TextExtension @("2.5.29.19={text}CA=true") -CertStoreLocation Cert:\CurrentUser\My -NotAfter (Get-Date).AddDays(3)
