@@ -6,7 +6,8 @@ param([Parameter(Mandatory)][string]$Id,[Parameter(Mandatory)][string]$OutDir)
 $ErrorActionPreference='Stop'
 $here=Split-Path -Parent $MyInvocation.MyCommand.Path
 $card=Get-Content -Raw -Encoding UTF8 (Join-Path $here 'windows-card.json') | ConvertFrom-Json
-$sc=@(Get-Content -Raw -Encoding UTF8 (Join-Path $here 'scenarios.json') | ConvertFrom-Json | Where-Object { $_.id -eq $Id })[0]
+$all=Get-Content -Raw -Encoding UTF8 (Join-Path $here 'scenarios.json') | ConvertFrom-Json   # Windows PowerShell 5.1 passes a JSON array down the pipe as ONE object; foreach unrolls it in 5.1 and 7 alike
+$sc=$null; foreach($x in $all){ if($x.id -eq $Id){ $sc=$x; break } }
 if(-not $sc){throw "unknown scenario $Id"}
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $enc=New-Object System.Text.UTF8Encoding($false)
