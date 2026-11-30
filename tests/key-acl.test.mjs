@@ -90,9 +90,10 @@ test("KA-05b real-Windows case: the owner is the built-in Administrator and the 
   assert.equal(writeProtectedKey(d, "k.pem", SECRET, { platform: "win32", api: w.api }).owner, ME500);
 });
 test("KA-05c the real lockdown call: one powershell run, SID validated, path and SID passed through the environment (not the command text)", () => {
-  const calls = []; const api = realWindowsApi((c, a, o) => { calls.push({ c, a, o }); return { status: 0, stdout: "", stderr: "" }; });
+  process.env.PSModulePath = "C:\\pwsh7\\Modules"; process.env.psmodulepath_test = "x"; const calls = []; const api = realWindowsApi((c, a, o) => { calls.push({ c, a, o }); return { status: 0, stdout: "", stderr: "" }; });
   api.lockdown("C:\\keys\\a b's.pem", ME); assert.equal(calls.length, 1); assert.equal(calls[0].c, "powershell.exe");
   assert.equal(calls[0].o.env.VD_ACL_PATH, "C:\\keys\\a b's.pem"); assert.equal(calls[0].o.env.VD_ACL_SID, ME);
+  assert.ok(!Object.keys(calls[0].o.env).some((k) => k.toUpperCase() === "PSMODULEPATH"), "PSModulePath of a parent PowerShell 7 must not reach Windows PowerShell 5.1");
   const cmd = calls[0].a[calls[0].a.length - 1]; assert.ok(!cmd.includes("a b's"), "the path is not interpolated into the script"); assert.match(cmd, /SetAccessRuleProtection\(\$true,\$false\)/); assert.match(cmd, /FullControl/);
   assert.throws(() => api.lockdown("C:\\x.pem", "S-1-5-21-1'; calc; '"), /bad SID/);
   assert.throws(() => realWindowsApi(() => ({ status: 1, stdout: "", stderr: "denied" })).lockdown("C:\\x.pem", ME), /Set-Acl lockdown failed: denied/);

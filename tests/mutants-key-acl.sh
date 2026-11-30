@@ -38,6 +38,7 @@ m ka26-ctx-not-passed-dir $K 'evaluateKeyDir(w.getSddl(dir), { allowedSids: [me]
 m ka27-lock-not-protected $K '$a.SetAccessRuleProtection($true,$false); ' '$a.SetAccessRuleProtection($false,$true); '
 m ka28-sid-not-validated $K 'if (!/^S-1-[0-9-]+$/.test(sid)) throw new Error("bad SID");' ''
 m ka29-path-in-command $K 'VD_ACL_PATH: p, VD_ACL_SID: sid' 'VD_ACL_SID: sid'
+m ka30-psmodulepath-kept $K 'if (k.toUpperCase() === "PSMODULEPATH") delete e[k];' ''
 m ka21-seal-no-use-check   $S 'if (kp) { try { assertKeyUsable(path.resolve(kp)); }' 'if (false) { try { assertKeyUsable(path.resolve(kp)); }'
 m ka22-seal-plain-write    $S 'try { writeProtectedKey(dir, "velodesk-manifest-private.pem", k.privateKeyPem); }' 'try { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, "velodesk-manifest-private.pem"), k.privateKeyPem, { mode: 0o644 }); }'
 git checkout -- public/MANIFEST.json 2>/dev/null; rm -f public/MANIFEST.json.sig   # a mutant that skips the use-check lets the CLI sign the real manifest: undo it
