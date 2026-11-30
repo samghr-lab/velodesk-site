@@ -32,6 +32,7 @@ m ka17-secret-before-lock  $K 'try { w.lockdown(file, me); } catch (e) { fail("l
 m ka18-deny-counted        $K '/^(A|OA|XA)$/.test(a.type) && !allow.has' '/^(A|OA|XA|D)$/.test(a.type) && !allow.has'
 m ka19-sid-failure-ignored $K 'catch (e) { fail("current_user_unknown: " + e.message); }' 'catch (e) { me = "S-1-5-18"; }'
 m ka20-use-unverifiable-ok $K 'throw new Error("key_protection_unverifiable: " + e.message);' 'return true;'
+m ka23-utf16-no-bom-unhandled $K 'return nul >= 4 ? b.toString("utf16le") : b.toString("utf8");' 'return b.toString("utf8");'
 m ka21-seal-no-use-check   $S 'if (kp) { try { assertKeyUsable(path.resolve(kp)); }' 'if (false) { try { assertKeyUsable(path.resolve(kp)); }'
 m ka22-seal-plain-write    $S 'try { writeProtectedKey(dir, "velodesk-manifest-private.pem", k.privateKeyPem); }' 'try { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, "velodesk-manifest-private.pem"), k.privateKeyPem, { mode: 0o644 }); }'
 git checkout -- public/MANIFEST.json 2>/dev/null; rm -f public/MANIFEST.json.sig   # a mutant that skips the use-check lets the CLI sign the real manifest: undo it

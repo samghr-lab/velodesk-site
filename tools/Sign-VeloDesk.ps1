@@ -58,7 +58,7 @@ function Test-VdKeySource([bool]$Release,[string]$Thumbprint,[string]$PfxPath,[s
   $full=[IO.Path]::GetFullPath($pfx); $rootFull=[IO.Path]::GetFullPath($ProjectRoot).TrimEnd('\','/')
   if($full.StartsWith($rootFull+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)){return @{ok=$false;reason='pfx_inside_project'}}
   if([string]::IsNullOrEmpty($EnvPfxPassword)){return @{ok=$false;reason='pfx_password_missing'}}
-  if($CheckAcl){ $a=Test-VdPfxAcl $AclEntries $CurrentSid; if(-not $a.ok){return @{ok=$false;reason=$a.reason}} }
+  if($CheckAcl){ $a=Test-VdPfxAcl $AclEntries $CurrentSid; if(-not $a.ok){return @{ok=$false;reason=$a.reason;foreign=$a.foreign}} }
   return @{ok=$true;reason='ok';source='pfx'}
 }
 # After signing: the file must carry a signature by the expected certificate whose hash matches the content.
@@ -79,7 +79,7 @@ $onWin = ($env:OS -eq 'Windows_NT'); $pfxNow = if($PfxPath){$PfxPath}else{$env:V
 $aclEntries = $null; $curSid = ''
 if($onWin -and $Release -and $pfxNow -and (Test-Path -LiteralPath $pfxNow -PathType Leaf)){ $aclEntries = Get-VdAclEntries $pfxNow; $curSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value }
 $ks = Test-VdKeySource ([bool]$Release) $Thumbprint $PfxPath $env:VD_SIGNING_THUMBPRINT $env:VD_SIGNING_PFX $env:VD_SIGNING_PFX_PASSWORD $root $onWin $aclEntries $curSid
-if(-not $ks.ok){ Write-Host "Refused: $($ks.reason). Nothing was signed." -ForegroundColor Red; exit 2 }
+if(-not $ks.ok){ Write-Host "Refused: $($ks.reason)$(if($ks.foreign){' ('+$ks.foreign+')'}). Nothing was signed." -ForegroundColor Red; exit 2 }
 
 if($Release){
   if($ks.source -eq 'store'){

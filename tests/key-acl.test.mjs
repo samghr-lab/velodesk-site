@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { parseSddl, parseRights, isWriteClass, evaluateKeyFile, evaluateKeyDir, writeProtectedKey, assertKeyUsable, SID_SYSTEM, SID_ADMINS } from "../lib/integrity/key-acl.mjs";
+import { decodeIcaclsSave, parseSddl, parseRights, isWriteClass, evaluateKeyFile, evaluateKeyDir, writeProtectedKey, assertKeyUsable, SID_SYSTEM, SID_ADMINS } from "../lib/integrity/key-acl.mjs";
 
 const ME = "S-1-5-21-1111-2222-3333-1001", SEAL = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../tools/seal.mjs");
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "vd-ka-"));
@@ -22,6 +22,11 @@ test("KA-01 parseSddl: aliases, hex and letter rights, protected flag, ignored O
   assert.equal(p.aces[1].mask, 0x1200a9); assert.equal(parseSddl("D:AI(A;;FA;;;SY)").protected, false);
   assert.equal(parseSddl("").present, false); assert.equal(parseSddl("D:NO_ACCESS_CONTROL").aces.length, 0);
   assert.equal(parseSddl("\uFEFFfile.pem\r\nD:P(A;;FA;;;SY)\r\n").present, true, "icacls /save output: BOM, name line, then the SDDL");
+});
+test("KA-01b decodeIcaclsSave: UTF-16LE with BOM, UTF-16LE WITHOUT BOM (the real Windows 11 output), UTF-8", () => {
+  const text = "vd-key-1\r\nD:PAI(A;;FA;;;SY)\r\n";
+  for (const b of [Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, "utf16le")]), Buffer.from(text, "utf16le"), Buffer.from(text, "utf8"), Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(text)])]) {
+    const p = parseSddl(decodeIcaclsSave(b)); assert.equal(p.present, true); assert.equal(p.protected, true); assert.equal(p.aces[0].sid, "S-1-5-18"); }
 });
 test("KA-02 parseRights: known letters, unknown letters and garbage fail CLOSED (treated as everything)", () => {
   assert.equal(parseRights("FR").known, true); assert.equal(isWriteClass(parseRights("FR").mask), false); assert.equal(isWriteClass(parseRights("0x1200a9").mask), false);
