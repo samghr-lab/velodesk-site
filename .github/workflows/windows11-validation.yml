@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
   push:
     branches: [ci/windows-first-run]
-    paths: ["agent/endpoint/tests/win11/**", ".github/workflows/windows11-validation.yml"]
+    paths: ["agent/endpoint/tests/win11/**", ".github/workflows/windows11-validation.yml", "lib/integrity/**", "tools/**"]
 permissions:
   contents: read
 jobs:
