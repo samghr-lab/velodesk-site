@@ -95,7 +95,9 @@ switch($Only){
     $env:VD_SIGNING_PFX_PASSWORD='Pfx-Test-Pw-1!'
     $o=(& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'tools\Sign-VeloDesk.ps1') -Release -PfxPath $pfx 2>&1 | Out-String).Trim(); $c=$LASTEXITCODE
     Rec 'ACL-pfx-open' $(if($c -eq 2 -and $o -match 'pfx_acl_too_open'){'PASS'}else{'FAIL'}) 'Sign-VeloDesk.ps1 refuses a .pfx others can read' "exit=$c :: $o"
-    $ic=(& icacls $pfx /inheritance:r /grant:r ('*'+[Security.Principal.WindowsIdentity]::GetCurrent().User.Value+':(F)') '*S-1-5-18:(F)' 2>&1 | Out-String).Trim(); Rec 'ACL-pfx-lock-cmd' 'INFO' 'icacls lock of the .pfx' (($ic -replace "\s+"," ")+' :: '+(Aces $pfx))
+    $acl=New-Object Security.AccessControl.FileSecurity; $acl.SetAccessRuleProtection($true,$false)
+    foreach($sid in @([Security.Principal.WindowsIdentity]::GetCurrent().User,(New-Object Security.Principal.SecurityIdentifier('S-1-5-18')))){ $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($sid,'FullControl','Allow'))) }
+    Set-Acl -LiteralPath $pfx -AclObject $acl; Rec 'ACL-pfx-lock-cmd' 'INFO' 'owner+SYSTEM only (Set-Acl, protected)' (Aces $pfx)
     $o=(& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'tools\Sign-VeloDesk.ps1') -Release -PfxPath $pfx 2>&1 | Out-String).Trim(); $c=$LASTEXITCODE
     Rec 'ACL-pfx-locked' $(if($o -notmatch 'pfx_acl'){'PASS'}else{'FAIL'}) 'after locking the .pfx ACL the ACL check no longer refuses (a later, different refusal such as self-signed-in-release is expected and fine)' "exit=$c :: $o"
     Remove-Item $pfx -Force -ErrorAction SilentlyContinue; Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" -ErrorAction SilentlyContinue

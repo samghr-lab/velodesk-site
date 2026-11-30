@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { decodeIcaclsSave, parseSddl, parseRights, isWriteClass, evaluateKeyFile, evaluateKeyDir, writeProtectedKey, assertKeyUsable, SID_SYSTEM, SID_ADMINS } from "../lib/integrity/key-acl.mjs";
+import { realWindowsApi, decodeIcaclsSave, parseSddl, parseRights, isWriteClass, evaluateKeyFile, evaluateKeyDir, writeProtectedKey, assertKeyUsable, SID_SYSTEM, SID_ADMINS } from "../lib/integrity/key-acl.mjs";
 
 const ME = "S-1-5-21-1111-2222-3333-1001", SEAL = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../tools/seal.mjs");
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "vd-ka-"));
@@ -65,15 +65,15 @@ test("KA-04 evaluateKeyDir: a folder others can write to is refused; reading is 
 });
 
 /* ---- a fake Windows: an ACL model behind the same three calls the real API has ---- */
-function fakeWin({ dirSddl = PROFILE_DIR, lockWorks = true, failWhoami = false, breakAfterWrite = false, getThrows = false, extraAce = "" } = {}) {
+function fakeWin({ me = ME, dirSddl = PROFILE_DIR, lockWorks = true, failWhoami = false, breakAfterWrite = false, getThrows = false, extraAce = "" } = {}) {
   const log = [], st = { files: new Map() }; let reads = 0;
   const api = {
-    currentSid() { log.push("sid"); if (failWhoami) throw new Error("whoami failed"); return ME; },
+    currentSid() { log.push("sid"); if (failWhoami) throw new Error("whoami failed"); return me; },
     getSddl(p) { reads++; if (getThrows) throw new Error("icacls /save failed");
       if (!p.endsWith(".pem")) { log.push("dir-acl"); return dirSddl; }
       const f = st.files.get(p); log.push("file-acl:size=" + (fs.existsSync(p) ? fs.statSync(p).size : -1)); if (!f) return "D:AI" + A("BU", "FR", "ID") + A("AU", "0x1301bf", "ID");
       const content = fs.readFileSync(p, "utf8"); if (breakAfterWrite && content.length > 0) return "D:P" + A(ME) + A("BU", "FR");
-      return f.protected ? "D:P" + A(ME) + A("SY") + (extraAce ? A(extraAce) : "") : "D:AI" + A("BU", "FR", "ID") + A("AU", "0x1301bf", "ID"); },
+      return f.protected ? "D:P" + A(me) + A("SY") + (extraAce ? A(extraAce) : "") : "D:AI" + A("BU", "FR", "ID") + A("AU", "0x1301bf", "ID"); },
     lockdown(p) { log.push("lockdown:size=" + fs.statSync(p).size); if (!lockWorks) { st.files.set(p, { protected: false }); return; } st.files.set(p, { protected: true }); },
   };
   return { api, log, st };
@@ -84,6 +84,18 @@ test("KA-05 writeProtectedKey (win32): folder checked, empty file locked and ver
   const d = tmp(), w = fakeWin(); const r = writeProtectedKey(d, "k.pem", SECRET, { platform: "win32", api: w.api });
   assert.equal(r.owner, ME); assert.equal(fs.readFileSync(path.join(d, "k.pem"), "utf8"), SECRET);
   assert.deepEqual(w.log, ["sid", "dir-acl", "lockdown:size=0", "file-acl:size=0", "file-acl:size=" + SECRET.length], "order: sid, folder, lock the EMPTY file, verify while still empty, (write), verify again");
+});
+test("KA-05b real-Windows case: the owner is the built-in Administrator and the folder lists it as LA (icacls alias)", () => {
+  const ME500 = "S-1-5-21-1111-2222-3333-500", d = tmp(), w = fakeWin({ me: ME500, dirSddl: "D:PAI" + A("SY", "FA", "OICI") + A("BA", "FA", "OICI") + A("LA", "FA", "OICI") });
+  assert.equal(writeProtectedKey(d, "k.pem", SECRET, { platform: "win32", api: w.api }).owner, ME500);
+});
+test("KA-05c the real lockdown call: one powershell run, SID validated, path and SID passed through the environment (not the command text)", () => {
+  const calls = []; const api = realWindowsApi((c, a, o) => { calls.push({ c, a, o }); return { status: 0, stdout: "", stderr: "" }; });
+  api.lockdown("C:\\keys\\a b's.pem", ME); assert.equal(calls.length, 1); assert.equal(calls[0].c, "powershell.exe");
+  assert.equal(calls[0].o.env.VD_ACL_PATH, "C:\\keys\\a b's.pem"); assert.equal(calls[0].o.env.VD_ACL_SID, ME);
+  const cmd = calls[0].a[calls[0].a.length - 1]; assert.ok(!cmd.includes("a b's"), "the path is not interpolated into the script"); assert.match(cmd, /SetAccessRuleProtection\(\$true,\$false\)/); assert.match(cmd, /FullControl/);
+  assert.throws(() => api.lockdown("C:\\x.pem", "S-1-5-21-1'; calc; '"), /bad SID/);
+  assert.throws(() => realWindowsApi(() => ({ status: 1, stdout: "", stderr: "denied" })).lockdown("C:\\x.pem", ME), /Set-Acl lockdown failed: denied/);
 });
 test("KA-06 writeProtectedKey (win32): every insufficient-protection path REFUSES and leaves no key file", () => {
   const refuse = (opts, frag) => { const d = tmp(), w = fakeWin(opts); assert.throws(() => writeProtectedKey(d, "k.pem", SECRET, { platform: "win32", api: w.api }), (e) => e.message.startsWith("key_protection_insufficient") && e.message.includes(frag), frag);
