@@ -19,7 +19,7 @@ try{
  Check ($k.KeySize -eq 256) 'key is P-256'
  $k2=Get-DeviceKey $tag $false; Check ($k2.Key.UniqueName -eq $k.Key.UniqueName) 'the same persisted key is found again (not re-created)'
  $pem=Get-PublicKeyPem $k; [IO.File]::WriteAllText((Join-Path $OutDir 'pub.pem'),$pem)
- $r=New-ResultObject @{mode='sfc';outcome='completed';admin=$true;command=$F['sfc'].c;started='2026-11-23T08:00:00Z';steps=@(@{tool='sfc';exitCode=0});rp=@{status='created';at=1800000000000};services=@();changes=$true;after=@('Exit class sfc: ok');runId='rn_'+('a'*32);nonce=('N'*43);deviceId='dv_'+('b'*32)}
+ $r=New-ResultObject @{mode='sfc';status='inconclusive';verification=@();admin=$true;command=$F['sfc'].c;started='2026-11-23T08:00:00Z';steps=@(@{tool='sfc';exitCode=0});rp=@{status='created';at=1800000000000};services=@();changes=$true;after=@('Exit class sfc: ok');runId='rn_'+('a'*32);nonce=('N'*43);deviceId='dv_'+('b'*32)}
  $signed=Get-SignedResult $r $k; [IO.File]::WriteAllText((Join-Path $OutDir 'cng-signed.json'),(ConvertTo-Canonical $signed),(New-Object System.Text.UTF8Encoding($false)))
  $body=@{}; foreach($x in $signed.Keys){if($x -ne 'sig'){$body[$x]=$signed[$x]}}
  Check ($k.VerifyData((Get-CanonicalBytes $body),[Convert]::FromBase64String(($signed.sig.Replace('-','+').Replace('_','/')+'==').Substring(0,88)),[System.Security.Cryptography.HashAlgorithmName]::SHA256)) 'CNG signature verifies locally (P1363)'

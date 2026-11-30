@@ -23,5 +23,11 @@
  {"id":"S22","title":"printer: the Spooler was running, clean run (F1 control)","mode":"printer","rule":"block","admin":true,"answer":"YES","restore":"ok"},
  {"id":"S23","title":"printer: the Spooler was stopped and the start FAILS (F1: a real error must still show)","mode":"printer","rule":"block","admin":true,"answer":"YES","restore":"ok","services":{"Spooler":"Stopped"},"startFails":true},
  {"id":"S24","title":"update on a typical machine where wuauserv and bits are demand-start and Stopped before the fix (F1)","mode":"update","rule":"block","admin":true,"answer":"YES","restore":"ok"},
- {"id":"S25","title":"printer: the Spooler was stopped and Start-Service returns WITHOUT an error but the service stays stopped (F1: no silent success)","mode":"printer","rule":"block","admin":true,"answer":"YES","restore":"ok","services":{"Spooler":"Stopped"},"startNoop":true}
+ {"id":"S25","title":"printer: the Spooler was stopped and Start-Service returns WITHOUT an error but the service stays stopped (F1: no silent success)","mode":"printer","rule":"block","admin":true,"answer":"YES","restore":"ok","services":{"Spooler":"Stopped"},"startNoop":true},
+ {"id":"S26","title":"slow: clean run, the measured TEMP count drops (12 -> 0): verified success","tempBefore":12,"tempAfter":0,"mode":"slow","rule":"block","admin":false,"answer":"YES","restore":"ok"},
+ {"id":"S27","title":"slow: locked files, Remove-Item reports errors but 12 -> 3 items were removed: partial (the partial-delete case)","tempBefore":12,"tempAfter":3,"removeFails":true,"mode":"slow","rule":"block","admin":false,"answer":"YES","restore":"ok"},
+ {"id":"S28","title":"slow: errors and NO measured progress (12 -> 12): failed","tempBefore":12,"tempAfter":12,"removeFails":true,"mode":"slow","rule":"block","admin":false,"answer":"YES","restore":"ok"},
+ {"id":"S29","title":"slow: the command exits cleanly but the TEMP folder cannot be measured: inconclusive, never success","tempUnmeasurable":true,"mode":"slow","rule":"block","admin":false,"answer":"YES","restore":"ok"},
+ {"id":"S30","title":"slow: the command exits cleanly but nothing was removed (12 -> 12): failed, a clean exit is not proof","tempBefore":12,"tempAfter":12,"mode":"slow","rule":"block","admin":false,"answer":"YES","restore":"ok"},
+ {"id":"S31","title":"slow: nothing to delete (0 -> 0), clean run: success (nothing to fix is not a failure)","tempBefore":0,"tempAfter":0,"mode":"slow","rule":"block","admin":false,"answer":"YES","restore":"ok"}
 ]

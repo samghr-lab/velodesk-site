@@ -109,12 +109,12 @@ switch($Only){
   $o=& $ps -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'agent\endpoint\tests\Test-AgentWindows.ps1') -OutDir (Join-Path $OutDir 'vd-win') 2>&1 | Out-String
   Write-Host $o; Rec 'CORE-01' $(if($LASTEXITCODE -eq 0){'PASS'}else{'FAIL'}) 'Test-AgentWindows.ps1 (CNG key, signed round trip, e2e cancel/dns/printer, service guard)' "exit=$LASTEXITCODE"
   $d=Join-Path $OutDir 'vd-win'
-  $v=@( @('cng-signed.json','pub.pem',@()), @('e2e-cancel.json','enroll.json',@('--expect-status','cancelled')), @('e2e-dns.json','enroll.json',@('--expect-status','completed')) )
+  $v=@( @('cng-signed.json','pub.pem',@()), @('e2e-cancel.json','enroll.json',@('--expect-status','cancelled')), @('e2e-dns.json','enroll.json',@('--expect-status','inconclusive')) )
   foreach($x in $v){ $r=& node (Join-Path $root 'tools\verify-agent-result.mjs') (Join-Path $d $x[0]) (Join-Path $d $x[1]) @($x[2]) 2>&1 | Out-String; Rec "CORE-V-$($x[0])" $(if($LASTEXITCODE -eq 0){'PASS'}else{'FAIL'}) 'Node verification of a Windows-produced result' $r.Trim() }
   foreach($rule in 'log_override','block'){ $f=Join-Path $d $(if($rule -eq 'block'){'e2e-printer-block.json'}else{'e2e-printer.json'}); $r=& node (Join-Path $root 'tools\verify-agent-result.mjs') $f (Join-Path $d 'enroll.json') --rule $rule --require-restore-evidence 2>&1 | Out-String; Rec "CORE-V-printer-$rule" $(if($LASTEXITCODE -eq 0){'PASS'}else{'FAIL'}) 'Node verification (printer, restore evidence required)' $r.Trim() }
   # tamper / wrong key (real Windows-produced bytes, server verifier)
   $src=Join-Path $d 'e2e-dns.json'; $txt=[IO.File]::ReadAllText($src)
-  $t1=Join-Path $OutDir 'tampered.json'; [IO.File]::WriteAllText($t1,$txt.Replace('"completed"','"cancelled"'))
+  $t1=Join-Path $OutDir 'tampered.json'; [IO.File]::WriteAllText($t1,$txt.Replace('"inconclusive"','"success"'))
   $r=& node (Join-Path $root 'tools\verify-agent-result.mjs') $t1 (Join-Path $d 'enroll.json') 2>&1 | Out-String; Rec 'CORE-T-01' $(if($LASTEXITCODE -ne 0){'PASS'}else{'FAIL'}) 'a result changed after signing is REJECTED by the server verifier' ("exit=$LASTEXITCODE "+$r.Trim())
   $r=& node (Join-Path $root 'tools\verify-agent-result.mjs') $src (Join-Path $d 'pub.pem') 2>&1 | Out-String; Rec 'CORE-T-02' $(if($LASTEXITCODE -ne 0){'PASS'}else{'FAIL'}) 'a result checked against ANOTHER device key (cng-signed key, not the enrolled one) is REJECTED' ("exit=$LASTEXITCODE "+$r.Trim())
 }
@@ -123,7 +123,7 @@ switch($Only){
   $e=Ensure-Enroll
   function Check-Run($id,$res,$out,$rule){ $ok=Test-Path $out; $j=$null; if($ok){ $j=Get-Content $out -Raw | ConvertFrom-Json }
     $v=if($ok){ Verify $out @('--rule',$rule) } else { @{code=-1;out='no result file'} }
-    Rec "$id-result" $(if($ok -and $v.code -eq 0){'PASS'}else{'FAIL'}) 'Agent exit / signed result verified by server code' ("agent exit={0}; outcome={1}; restorePoint={2}; verify={3}" -f $res.code,$j.outcome,$j.restorePoint.status,$v.out)
+    Rec "$id-result" $(if($ok -and $v.code -eq 0){'PASS'}else{'FAIL'}) 'Agent exit / signed result verified by server code' ("agent exit={0}; status={1}; restorePoint={2}; verify={3}" -f $res.code,$j.status,$j.restorePoint.status,$v.out)
     return $j }
   # ---- dns
   $null=Resolve-DnsName example.com -ErrorAction SilentlyContinue; $null=Resolve-DnsName github.com -ErrorAction SilentlyContinue
@@ -205,7 +205,11 @@ switch($Only){
   Write-Host "AGENT-CONSOLE-BEGIN"; Write-Host $r.out; Write-Host "AGENT-CONSOLE-END"
   if(Test-Path $o){ Write-Host "RESULT-JSON $(Get-Content $o -Raw)" }
   $fs.Close()
-  Rec 'SLOWDIAG-01' 'INFO' 'slow with one file held open by a process (like a running app would)' ("agent exit={0}; TEMP items before={1} after={2}; locked file still there={3}; canaries remaining={4}" -f $r.code,$left0,@(Get-ChildItem $env:TEMP -Force -ErrorAction SilentlyContinue).Count,(Test-Path $held),@($canary | Where-Object { Test-Path $_ }).Count)
+  $jd=$null; $vd=@{code=-1;out='no result'}; if(Test-Path $o){ $jd=Get-Content $o -Raw | ConvertFrom-Json; $vd=Verify $o @('--rule','block') }
+  $ver=if($jd){ ($jd.verification | ForEach-Object { "{0}:{1}->{2}" -f $_.check,$_.before,$_.after }) -join ',' } else { '-' }
+  Rec 'SLOWDIAG-01' 'INFO' 'slow with one file held open by a process (like a running app would)' ("agent exit={0}; status={1}; verification={2}; TEMP items before={3} after={4}; locked file still there={5}; canaries remaining={6}; verify={7}" -f $r.code,$jd.status,$ver,$left0,@(Get-ChildItem $env:TEMP -Force -ErrorAction SilentlyContinue).Count,(Test-Path $held),@($canary | Where-Object { Test-Path $_ }).Count,$vd.out)
+  # Phase 2 expectation (a locked file is the normal case): the removable files are gone, the step reports errors, the measured count dropped => partial, exit 7, server agrees
+  Rec 'SLOWDIAG-02' $(if($r.code -eq 7 -and $jd.status -eq 'partial' -and $vd.code -eq 0 -and (Test-Path $held) -and @($canary | Where-Object { Test-Path $_ }).Count -eq 0){'PASS'}else{'FAIL'}) 'slow with a locked file is a PARTIAL result (not error, not success), proven by the measured TEMP count and re-judged by the server code' ("exit={0}; status={1}; verification={2}" -f $r.code,$jd.status,$ver)
   Remove-Item $held -ErrorAction SilentlyContinue
 }
 'network' {

@@ -48,7 +48,7 @@ jobs:
           $d = "$env:RUNNER_TEMP\vd-win"
           node tools/verify-agent-result.mjs "$d\cng-signed.json" "$d\pub.pem"
           node tools/verify-agent-result.mjs "$d\e2e-cancel.json" "$d\enroll.json" --expect-status cancelled
-          node tools/verify-agent-result.mjs "$d\e2e-dns.json" "$d\enroll.json" --expect-status completed
+          node tools/verify-agent-result.mjs "$d\e2e-dns.json" "$d\enroll.json" --expect-status inconclusive
           node tools/verify-agent-result.mjs "$d\e2e-printer.json" "$d\enroll.json" --rule log_override --require-restore-evidence
           node tools/verify-agent-result.mjs "$d\e2e-printer-block.json" "$d\enroll.json" --rule block --require-restore-evidence
       - uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3

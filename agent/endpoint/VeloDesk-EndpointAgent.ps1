@@ -10,9 +10,9 @@
       (granted only by the tenant's signed matrix, never for a high-risk fix). The Agent never touches Windows' restore-point frequency limit;
    3. runs the steps; every step's tool and raw exit code are recorded (the SERVER classifies them again from its own table);
    4. SERVICE GUARD: services the fix touches are put back in their ORIGINAL state in every path (success, failure, Ctrl+C); the final state is evidence;
-   5. writes a RESULT (schema velodesk-agent-result/3) signed on THIS device with a non-exportable CNG ECDSA P-256 key, to the Desktop and the clipboard. Nothing is uploaded.
+   5. writes a RESULT (schema velodesk-agent-result/4: unified status + measured verification; /1../3 are legacy, read-only on the server) signed on THIS device with a non-exportable CNG ECDSA P-256 key, to the Desktop and the clipboard. Nothing is uploaded.
  Modes: enroll (creates the device key if missing and prints the enrolment request; no repair), or a fix id.
- Process exit codes: 0 completed, 1 failed, 2 cancelled, 3 needs Administrator, 4 blocked (restore point), 5 completed but a restart is needed, 6 interrupted.
+ Process exit codes: 0 completed, 1 failed, 2 cancelled, 3 needs Administrator, 4 blocked (restore point), 5 completed but a restart is needed, 6 interrupted, 7 partial (some of the work is proven done, some failed). Exit 0 means the commands finished cleanly, NOT that the problem is fixed: read the printed status.
  Run (Windows PowerShell 5.1 recommended):
    powershell -ExecutionPolicy Bypass -File .\VeloDesk-EndpointAgent.ps1 -Mode enroll -EnrollmentToken <43 chars>
    powershell -ExecutionPolicy Bypass -File .\VeloDesk-EndpointAgent.ps1 -Mode sfc -RunId rn_<32 hex> -Nonce <43 chars> -DeviceId dv_<32 hex> -RestoreRule block
@@ -65,6 +65,12 @@ $ExitTable=@{
  ipconfig=@{0='ok'}
  netsh=@{0='ok'}
  powershell=@{0='ok'}
+}
+$VerifyRequired=@{
+ slow=@('temp_cleanup')
+}
+$PartialCapable=@{
+ slow=$true
 }
 # <<< END GENERATED <<<
 
@@ -163,11 +169,45 @@ function Get-Outcome([string]$State,$steps,$services){
 function Get-ProcessExitCode([string]$Outcome){
  switch($Outcome){'completed'{0}'error'{1}'cancelled'{2}'needs_admin'{3}'blocked_restore_point'{4}'needs_reboot'{5}'interrupted'{6}default{1}}
 }
-function New-ResultObject($o){ # $o: mode outcome admin command started steps rp services changes after runId nonce deviceId
- return @{ schema='velodesk-agent-result/3'; mode=$o.mode; outcome=$o.outcome; adminRun=[bool]$o.admin; command=$o.command
+# ---------- Phase 2: unified result status (mirror of lib/fix/result-v4.mjs; the SERVER decides again from its own copy and never believes a claim that is rosier than the evidence) ----------
+# A finished command is NOT proof the problem is gone: without a measured check for the fix the status is 'inconclusive', never 'success'.
+function Get-VdCheckJudge($v){
+ if($v.check -eq 'temp_cleanup'){return @{pass=(($v.before -eq 0) -or ($v.after -lt $v.before));progress=($v.after -lt $v.before)}}
+ return @{pass=$false;progress=$false}
+}
+function Get-ResultStatus([string]$Fix,[string]$State,$steps,$services,$verification){
+ if($State -eq 'interrupted'){return 'interrupted'}
+ foreach($s in $services){
+  if($s.restartAttempted -and $s.originalState -eq 'stopped' -and $s.finalState -eq 'stopped'){return 'failed'}
+  if($s.finalState -ne $s.originalState -and -not ($s.originalState -eq 'stopped' -and $s.finalState -eq 'running' -and $s.restartAttempted)){return 'failed'}
+ }
+ $failed=@($steps | Where-Object{(Get-ExitClass $_.tool $_.exitCode) -eq 'failed'}); $reboot=@($steps | Where-Object{(Get-ExitClass $_.tool $_.exitCode) -eq 'needs_reboot'})
+ $req=@(); if($VerifyRequired.ContainsKey($Fix)){$req=@($VerifyRequired[$Fix])}
+ $judge=@{}; foreach($v in @($verification)){ if($v){$judge[[string]$v.check]=(Get-VdCheckJudge $v)} }
+ $have=($req.Count -gt 0); $allPass=$have; $progress=$false
+ foreach($c in $req){ if(-not $judge.ContainsKey($c)){$have=$false;$allPass=$false}else{ if(-not $judge[$c].pass){$allPass=$false}; if($judge[$c].progress){$progress=$true} } }
+ if($failed.Count -gt 0){
+  $onlyPs=($failed.Count -eq @($failed | Where-Object{$_.tool -eq 'powershell'}).Count)
+  if($PartialCapable.ContainsKey($Fix) -and $PartialCapable[$Fix] -and $onlyPs -and $have -and $progress){return 'partial'}
+  return 'failed'
+ }
+ if($req.Count -eq 0 -or -not $have){return 'inconclusive'}
+ if(-not $allPass){return 'failed'}
+ if($reboot.Count -gt 0){return 'inconclusive'}
+ return 'success'
+}
+# a run that stopped BEFORE any change: legacy stop outcome -> (status, blockedBy)
+function Get-StopStatus([string]$Outcome){
+ switch($Outcome){'cancelled'{@{status='cancelled'}}'needs_admin'{@{status='blocked';blockedBy='needs_admin'}}'blocked_restore_point'{@{status='blocked';blockedBy='restore_point'}}default{@{status='blocked';blockedBy='service_state'}}}
+}
+function Get-VdExitCodeForStatus([string]$Status,[string]$Outcome){ if($Status -eq 'partial'){return 7}; if($Status -eq 'failed'){return 1}; return (Get-ProcessExitCode $Outcome) }   # a measured verification failure is exit 1 even when every command exited 0
+function New-ResultObject($o){ # $o: mode status blockedBy admin command started steps rp services changes verification after runId nonce deviceId
+ $r=@{ schema='velodesk-agent-result/4'; mode=$o.mode; status=$o.status; adminRun=[bool]$o.admin; command=$o.command
   startedAt=$o.started; finishedAt=(Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
-  steps=@($o.steps); restorePoint=$o.rp; services=@($o.services); changesApplied=[bool]$o.changes; after=@($o.after)
+  steps=@($o.steps); restorePoint=$o.rp; services=@($o.services); changesApplied=[bool]$o.changes; verification=@($o.verification); after=@($o.after)
   runId=$o.runId; nonce=$o.nonce; deviceId=$o.deviceId; issuedAt=(Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') }
+ if($o.blockedBy){$r.blockedBy=[string]$o.blockedBy}
+ return $r
 }
 
 # ---------- Windows-only helpers (not run in the Linux tests) ----------
@@ -181,6 +221,8 @@ function New-VdRestorePoint([string]$Fix,[string]$Run){
  return @{status='failed'}
 }
 function Get-VdServiceState([string]$Name){$s=Get-Service -Name $Name -ErrorAction SilentlyContinue; if(-not $s){return $null}; if($s.Status -eq 'Running'){return 'running'}; if($s.Status -eq 'Stopped'){return 'stopped'}; return $null}
+# read-only measurement for the slow fix: number of first-level items in %TEMP% ($null = could not be measured; then NO verification is reported and the status stays inconclusive)
+function Get-VdTempCount{ try{ $t=$env:TEMP; if([string]::IsNullOrEmpty($t)){return $null}; $n=@(Get-ChildItem -LiteralPath $t -Force -ErrorAction Stop).Count; return [int]$n }catch{ return $null } }
 function Invoke-VdStep([string]$Step){
  $tool=Get-StepTool $Step; if(-not $tool){return @{tool='powershell';exitCode=1}}  # an unmapped step is never run
  $Error.Clear(); $global:LASTEXITCODE=0; $code=0
@@ -237,8 +279,8 @@ $win=Test-VdStartWindow $ExpiresAt ((Get-Date).ToUniversalTime()) $StartMarginSe
 if(-not $win.ok){Write-Host "This run challenge is no longer usable ($($win.reason)). Nothing was changed. Ask the technician to press Run again." -ForegroundColor Yellow;Finish 'cancelled' 2}
 $x=$F[$Mode]; $started=(Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); $out=if($OutFile){$OutFile}else{"$Desk\VeloDesk-Result.json"}
 $key=Get-DeviceKey $KeyName ([bool]$Tpm)
-$ctx=@{mode=$Mode;admin=(IsAdmin);command=$x.c;started=$started;steps=@();rp=@{status='not_attempted'};services=@();changes=$false;after=@();ran=@();runId=$RunId;nonce=$Nonce;deviceId=$DeviceId}
-function Stop-Early([string]$outcome){$ctx.outcome=$outcome;$j=Write-VdResult (Get-SignedResult (New-ResultObject $ctx) $key) $out;Write-Host "Result written to $out and copied. Paste it on the VeloDesk page." -ForegroundColor Green;Finish $outcome (Get-ProcessExitCode $outcome)}
+$ctx=@{mode=$Mode;admin=(IsAdmin);command=$x.c;started=$started;steps=@();rp=@{status='not_attempted'};services=@();changes=$false;verification=@();after=@();ran=@();status=$null;blockedBy=$null;runId=$RunId;nonce=$Nonce;deviceId=$DeviceId}
+function Stop-Early([string]$outcome){$ctx.outcome=$outcome;$sx=Get-StopStatus $outcome;$ctx.status=$sx.status;$ctx.blockedBy=$sx.blockedBy;$j=Write-VdResult (Get-SignedResult (New-ResultObject $ctx) $key) $out;Write-Host "Result ($($ctx.status)) written to $out and copied. Paste it on the VeloDesk page." -ForegroundColor Green;Finish $outcome (Get-ProcessExitCode $outcome)}
 Write-Host "VeloDesk will do this: $($x.d)" -ForegroundColor Cyan
 Write-Host "Exact command: $($x.c)"
 if($x.a -and -not $ctx.admin){Write-Host 'This fix needs PowerShell opened as Administrator. Nothing was changed.' -ForegroundColor Yellow;Stop-Early 'needs_admin'}
@@ -256,6 +298,7 @@ if($dec.via -eq 'override_logged'){$ctx.rp.override=$true;Write-Host 'Restore po
 # 2. service guard: remember the original state; a service whose state we cannot read blocks the run before any change
 $orig=@{}; if($Svc.ContainsKey($Mode)){foreach($n in $Svc[$Mode]){$st=Get-VdServiceState $n; if(-not $st){Write-Host "Service $n is in a state this Agent will not touch. NOTHING was changed." -ForegroundColor Red;Stop-Early 'error'}; $orig[$n]=$st}}
 # 3. steps; the guard and the signed result are produced in `finally`, so Ctrl+C and failures still restore services and still leave evidence
+$tempBefore=$null; if($Mode -eq 'slow'){$tempBefore=Get-VdTempCount}   # read-only baseline for the slow fix's verification
 $state='running'
 try{
  foreach($st in ($x.c -split '; ')){
@@ -279,8 +322,11 @@ finally{
  if($Mode -eq 'sfc' -and $ctx.steps.Count -gt 0){$after+="Exit class sfc: $(Get-ExitClass 'sfc' $ctx.steps[0].exitCode)"}
  foreach($s in $svcEv){$after+="Service $($s.name) : $(if($s.finalState -eq 'running'){'Running'}else{'Stopped'})"}
  $ctx.after=$after
+ if($Mode -eq 'slow' -and $null -ne $tempBefore){ $tempAfter=Get-VdTempCount; if($null -ne $tempAfter){ $ctx.verification+=,@{check='temp_cleanup';before=[int]$tempBefore;after=[int]$tempAfter}; $after+="TEMP items: $tempBefore -> $tempAfter" } }
+ $ctx.after=$after
  $ctx.outcome=Get-Outcome $state $ctx.steps $svcEv
+ $ctx.status=Get-ResultStatus $Mode $state $ctx.steps $svcEv $ctx.verification
  $null=Write-VdResult (Get-SignedResult (New-ResultObject $ctx) $key) $out
- Write-Host "Result ($($ctx.outcome)) written to $out and copied. Paste it on the VeloDesk page. This does not prove the problem is gone." -ForegroundColor Green
+ Write-Host "Result: $($ctx.status) (commands: $($ctx.outcome)). Written to $out and copied. Paste it on the VeloDesk page. Only status success means the fix was verified; inconclusive means the commands finished but nothing proves the problem is gone." -ForegroundColor Green
 }
-Finish $ctx.outcome (Get-ProcessExitCode $ctx.outcome)
+Finish "$($ctx.outcome)/$($ctx.status)" (Get-VdExitCodeForStatus $ctx.status $ctx.outcome)

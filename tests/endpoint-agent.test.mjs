@@ -14,6 +14,7 @@ import { guardProblems, GUARDED_SERVICES, servicesInCommand } from "../lib/fix/s
 import { classifyExit, TOOLS } from "../lib/fix/exit-codes.mjs";
 import { restoreDecision, RESTORE_REQUIRED } from "../lib/fix/restore-policy.mjs";
 import { assessResult, SCHEMA_V3 } from "../lib/fix/result-v3.mjs";
+import { assessResult4, SCHEMA_V4 } from "../lib/fix/result-v4.mjs";
 import { parseAgentPaste } from "../lib/fix/agent-result.mjs";
 import { CATALOG, IDS, byId } from "../lib/fix/catalog.mjs";
 import { canonicalJson, verifyBytes } from "../lib/integrity/manifest.mjs";
@@ -69,7 +70,7 @@ test("EA-04 canonical JSON: the Agent's PowerShell output is byte-identical to t
   assert.equal(got.length, vec.length + 1);
 });
 test("EA-05 decisions: exit classes, restore decisions and step tools computed by the Agent equal the server's over the whole grid", (t) => {
-  if (needPwsh(t)) return; runCore(); const d = readJson("decisions.json"); let n = 0;
+  if (needPwsh(t)) return; runCore(); const d = readJson("decisions.json"); let n = 0; const statuses = new Set();
   for (const r of d) {
     if (r.kind === "exit") { assert.equal(r.result, classifyExit(r.tool, r.code).class, JSON.stringify(r)); n++; }
     else if (r.kind === "restore") { const x = restoreDecision(r.fix, r.status, r.rule); assert.equal(r.proceed, x.proceed, JSON.stringify(r)); assert.equal(r.via, x.via || "", JSON.stringify(r)); n++; }
@@ -78,25 +79,32 @@ test("EA-05 decisions: exit classes, restore decisions and step tools computed b
       const a = assessResult({ schema: SCHEMA_V3, mode: "printer", outcome: "completed", changesApplied: true, steps: S[r.steps], restorePoint: { status: "created", at: 1 }, services: V[r.services] });
       assert.equal(r.result, r.state === "interrupted" ? "interrupted" : a.derived, JSON.stringify(r)); n++;
     }
+    else if (r.kind === "status") { // Phase 2: the Agent's own unified status equals the SERVER's derived status over the whole grid
+      const S = { none: [], ok: [{ tool: "sfc", exitCode: 0 }], reboot: [{ tool: "dism", exitCode: 3010 }], fail: [{ tool: "sfc", exitCode: 1 }], psok: [{ tool: "powershell", exitCode: 0 }], psfail: [{ tool: "powershell", exitCode: 1 }], both: [{ tool: "dism", exitCode: 3010 }, { tool: "sfc", exitCode: 1 }] };
+      const V = { none: [], good: [{ name: "Spooler", originalState: "running", finalState: "running", restartAttempted: true }], bad: [{ name: "Spooler", originalState: "running", finalState: "stopped", restartAttempted: false }], startOk: [{ name: "Spooler", originalState: "stopped", finalState: "running", restartAttempted: true }], startFail: [{ name: "Spooler", originalState: "stopped", finalState: "stopped", restartAttempted: true }] };
+      const VF = { none: [], prog: [{ check: "temp_cleanup", before: 12, after: 3 }], noprog: [{ check: "temp_cleanup", before: 12, after: 12 }], zero: [{ check: "temp_cleanup", before: 0, after: 0 }] };
+      const a = assessResult4({ schema: SCHEMA_V4, mode: r.mode, status: r.state === "interrupted" ? "interrupted" : "failed", adminRun: true, command: byId[r.mode].cmd, changesApplied: S[r.steps].length > 0, steps: S[r.steps], restorePoint: { status: "created", at: 1 }, services: V[r.services], verification: VF[r.verification], after: [] });
+      assert.ok(a.derived, JSON.stringify(a)); assert.equal(r.result, a.derived, JSON.stringify(r)); n++; statuses.add(r.result);
+    }
     else if (r.kind === "procexit") { assert.equal(r.result, { completed: 0, error: 1, cancelled: 2, needs_admin: 3, blocked_restore_point: 4, needs_reboot: 5, interrupted: 6 }[r.outcome] ?? 1, JSON.stringify(r)); n++; }
     else if (r.kind === "tool") { assert.equal(r.result, toolOfStep(r.step) || "", r.step); n++; }
   }
-  assert.ok(n === 56 + 90 + 15 + 60 + 8, "grid size " + n); assert.ok(d.some((r) => r.kind === "restore" && r.proceed), "non-vacuity"); assert.ok(d.some((r) => r.kind === "exit" && r.result === "needs_reboot"));
+  assert.ok(n === 56 + 90 + 15 + 60 + 8 + 210, "grid size " + n); for (const w of ["success", "partial", "failed", "inconclusive", "interrupted"]) assert.ok(statuses.has(w), "non-vacuity: the grid reaches " + w); assert.ok(d.some((r) => r.kind === "restore" && r.proceed), "non-vacuity"); assert.ok(d.some((r) => r.kind === "exit" && r.result === "needs_reboot"));
 });
 test("EA-06 signatures: results signed by the Agent's own functions verify with the server's verifier (P1363, canonical), the public key PEM is accepted, and the contract assessment agrees", async (t) => {
   if (needPwsh(t)) return; runCore();
   const pem = fs.readFileSync(path.join(outDir, "pub.pem"), "utf8"); assert.ok(crypto.createPublicKey(pem).asymmetricKeyDetails.namedCurve === "prime256v1");
-  const want = { ok: ["completed", true], reboot: ["needs_reboot", true], blocked: ["blocked_restore_point", true], override: ["completed", false], svc: ["completed", true], cancelled: ["cancelled", true] };
+  const want = { ok: ["inconclusive", true], reboot: ["inconclusive", true], blocked: ["blocked", true], override: ["inconclusive", false], svc: ["inconclusive", true], cancelled: ["cancelled", true], slowok: ["success", true], slowpartial: ["partial", true], slowover: ["failed", false] };
   for (const [name, [status, ok]] of Object.entries(want)) {
     const raw = readJson(`signed-${name}.json`); const { sig, ...rest } = raw;
     assert.equal(fs.readFileSync(path.join(outDir, `signed-${name}.json`), "utf8"), canonicalJson(raw), name + ": the file itself is canonical");
     assert.equal(verifyBytes(canonicalJson(rest), sig, pem), true, name + ": signature verifies"); assert.equal(sig.length, 86);
     const mut = { ...rest, changesApplied: !rest.changesApplied }; assert.equal(verifyBytes(canonicalJson(mut), sig, pem), false, name + ": any field change breaks it");
-    assert.equal(raw.schema, SCHEMA_V3); const p = parseAgentPaste(JSON.stringify(raw)); assert.equal(p.ok, true, name + JSON.stringify(p.errors));
-    const a = assessResult(raw, { rule: name === "override" ? "block" : "block" }); assert.equal(a.ok, ok, name + JSON.stringify(a)); assert.equal(a.status === status || !ok, true, name + " " + a.status);
+    assert.equal(raw.schema, SCHEMA_V4); const p = parseAgentPaste(JSON.stringify(raw)); assert.equal(p.ok, true, name + JSON.stringify(p.errors));
+    const a = assessResult4(raw, { rule: "block" }); assert.equal(a.ok, ok, name + JSON.stringify(a)); if (ok) assert.equal(a.status, status, name + " " + a.status); else assert.notEqual(a.status, "success", name + ": an inconsistent result is never a success"); if (!ok && name === "slowover") assert.equal(a.status, status);
   }
   { const r = readJson("signed-resigned.json"), { sig, ...rest } = r; assert.equal(Object.keys(rest).includes("sig"), false); assert.equal(verifyBytes(canonicalJson(rest), sig, pem), true, "re-signing replaces the signature"); }
-  assert.equal(assessResult(readJson("signed-override.json"), { rule: "log_override" }).ok, true, "the same signed result is fine ONLY under a signed override rule");
+  assert.equal(assessResult4(readJson("signed-override.json"), { rule: "log_override" }).ok, true, "the same signed result is fine ONLY under a signed override rule");
   const raw = readJson("signed-ok.json"), store = createMemoryStore(), challenges = createChallengeService({ store });
   const nonce = (await challenges.issue({ deviceId: raw.deviceId, runId: raw.runId, fixId: "sfc" })).nonce; // the real server flow needs the server's nonce inside the signed bytes: re-sign with node to prove the verifier path
   const k = crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" }), { signResult } = await import("../lib/integrity/signed-result.mjs");
@@ -106,7 +114,10 @@ test("EA-06 signatures: results signed by the Agent's own functions verify with 
 test("EA-07 tools/verify-agent-result.mjs accepts a genuine Agent result and refuses a tampered one, a wrong key and an inconsistent assessment", (t) => {
   if (needPwsh(t)) return; runCore(); const run = (...a) => spawnSync("node", ["tools/verify-agent-result.mjs", ...a], { encoding: "utf8" });
   const f = (n) => path.join(outDir, n), pem = f("pub.pem");
-  const ok = run(f("signed-ok.json"), pem); assert.equal(ok.status, 0, ok.stderr); assert.match(ok.stdout, /^OK signature valid; mode=sfc outcome=completed status=completed/);
+  const ok = run(f("signed-ok.json"), pem); assert.equal(ok.status, 0, ok.stderr); assert.match(ok.stdout, /^OK signature valid; mode=sfc schema=4 originalStatus=inconclusive unifiedStatus=inconclusive proven=false/);
+  const win = run(f("signed-slowok.json"), pem); assert.equal(win.status, 0, win.stderr); assert.match(win.stdout, /unifiedStatus=success proven=true/);
+  const part = run(f("signed-slowpartial.json"), pem, "--expect-status", "partial"); assert.equal(part.status, 0, part.stderr);
+  const over = run(f("signed-slowover.json"), pem); assert.equal(over.status, 1, "a success claimed without verification is refused by the assessment"); assert.match(over.stderr, /status_overstated/);
   assert.equal(run(f("signed-ok.json"), pem, "--expect-status", "error").status, 1, "a status mismatch fails");
   const tampered = JSON.parse(fs.readFileSync(f("signed-ok.json"), "utf8")); tampered.changesApplied = false; fs.writeFileSync(f("tampered.json"), canonicalJson(tampered)); assert.equal(run(f("tampered.json"), pem).status, 1);
   const other = crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" }).publicKey.export({ type: "spki", format: "pem" }); fs.writeFileSync(f("other.pem"), other); assert.equal(run(f("signed-ok.json"), f("other.pem")).status, 1);

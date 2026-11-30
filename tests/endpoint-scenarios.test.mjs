@@ -11,6 +11,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { canonicalJson, verifyBytes } from "../lib/integrity/manifest.mjs";
 import { assessResult } from "../lib/fix/result-v3.mjs";
+import { assessResult4, unifyResult, SCHEMA_V4 } from "../lib/fix/result-v4.mjs";
 import { parseAgentPaste } from "../lib/fix/agent-result.mjs";
 import { evaluate } from "../lib/fix/verify.mjs";
 
@@ -35,14 +36,15 @@ function serverView(x) {
   const { sig, ...body } = x.raw; assert.equal(verifyBytes(canonicalJson(body), sig, x.pem), true, x.sc.id + ": signature verifies");
   assert.equal(fs.readFileSync(path.join(root, x.sc.id, "result.json"), "utf8"), canonicalJson(x.raw), x.sc.id + ": canonical file");
   const p = parseAgentPaste(JSON.stringify(x.raw)); assert.equal(p.ok, true, x.sc.id + JSON.stringify(p.errors));
-  return assessResult(x.raw, { rule: x.sc.rule });
+  return assessResult4(x.raw, { rule: x.sc.rule });
 }
-const EXPECT = { // exit code of the process, outcome in the signed result, the server's status, did it change anything
-  S01: [0, "completed", "completed", true], S02: [4, "blocked_restore_point", "blocked_restore_point", false], S03: [0, "completed", "completed", true], S04: [4, "blocked_restore_point", "blocked_restore_point", false],
-  S05: [4, "blocked_restore_point", "blocked_restore_point", false], S06: [1, "error", "error", true], S07: [1, "error", "error", true], S08: [1, "error", "error", true], S09: [1, "error", "error", true], S10: [1, "error", "error", true],
-  S11: [3, "needs_admin", "needs_admin", false], S12: [2, "cancelled", "cancelled", false], S13: [0, "completed", "completed", true], S14: [1, "error", "error", false], S15: [0, "completed", "completed", true], S16: [0, "completed", "completed", true],
-  S17: [null, "interrupted", "interrupted", true], S18: [4, "blocked_restore_point", "blocked_restore_point", false], S19: [0, "completed", "completed", true], S20: [2, "cancelled", "cancelled", false],
-  S21: [0, "completed", "completed", true], S22: [0, "completed", "completed", true], S23: [1, "error", "error", true], S24: [0, "completed", "completed", true], S25: [1, "error", "error", true],
+const EXPECT = { // exit code of the process, status in the signed result (/4), the server's own status, did it change anything. Exit 0 = "commands finished cleanly", NOT "fixed": only success is verified.
+  S01: [0, "inconclusive", "inconclusive", true], S02: [4, "blocked", "blocked", false], S03: [0, "inconclusive", "inconclusive", true], S04: [4, "blocked", "blocked", false],
+  S05: [4, "blocked", "blocked", false], S06: [1, "failed", "failed", true], S07: [1, "failed", "failed", true], S08: [1, "failed", "failed", true], S09: [1, "failed", "failed", true], S10: [1, "failed", "failed", true],
+  S11: [3, "blocked", "blocked", false], S12: [2, "cancelled", "cancelled", false], S13: [0, "inconclusive", "inconclusive", true], S14: [1, "blocked", "blocked", false], S15: [0, "inconclusive", "inconclusive", true], S16: [0, "inconclusive", "inconclusive", true],
+  S17: [null, "interrupted", "interrupted", true], S18: [4, "blocked", "blocked", false], S19: [0, "inconclusive", "inconclusive", true], S20: [2, "cancelled", "cancelled", false],
+  S21: [0, "inconclusive", "inconclusive", true], S22: [0, "inconclusive", "inconclusive", true], S23: [1, "failed", "failed", true], S24: [0, "inconclusive", "inconclusive", true], S25: [1, "failed", "failed", true],
+  S26: [0, "success", "success", true], S27: [7, "partial", "partial", true], S28: [1, "failed", "failed", true], S29: [0, "inconclusive", "inconclusive", true], S30: [1, "failed", "failed", true], S31: [0, "success", "success", true],
 };
 test("SC-00 the card is declared as written by the executor and lists what it does not know", () => {
   const c = JSON.parse(fs.readFileSync("agent/endpoint/tests/windows-card.json", "utf8")); assert.match(c._note, /WRITTEN BY THE EXECUTOR/); assert.match(c._note, /محاكاة تنفيذ/); assert.ok(c.unknowns.length >= 3);
@@ -53,7 +55,8 @@ for (const id of Object.keys(EXPECT)) {
   test(`SC-${id.slice(1)} ${scenarios.find((s) => s.id === id).title} [محاكاة تنفيذ]`, (t) => {
     if (need(t)) return; const x = run(id), [exit, outcome, status, changes] = EXPECT[id];
     assert.ok(x.raw, "a signed result exists in every path: " + x.stdout.slice(-300));
-    const a = serverView(x); assert.equal(x.raw.outcome, outcome); assert.equal(a.ok, true, JSON.stringify(a)); assert.equal(a.status, status); assert.equal(x.raw.changesApplied, changes);
+    const a = serverView(x); assert.equal(x.raw.schema, SCHEMA_V4, "new results are /4 only"); assert.equal(x.raw.outcome, undefined, "no legacy outcome in /4"); assert.equal(x.raw.status, outcome); assert.equal(a.ok, true, JSON.stringify(a)); assert.equal(a.status, status); assert.equal(x.raw.changesApplied, changes);
+    assert.equal(a.proven, status === "success", "only a verified success is proven"); const u = unifyResult(x.raw, { ok: true, deviceId: x.raw.deviceId, runId: x.raw.runId }, { rule: x.sc.rule }); assert.equal(u.unifiedStatus, status); assert.equal(u.originalStatus, outcome);
     if (exit !== null) assert.equal(x.sum.exitCode, exit);
     assert.equal(x.trace.filter((e) => e === "prompt").length, id === "S11" ? 0 : 1, "the person is asked exactly once (never when Administrator is missing)");
     // per-scenario assertions
@@ -83,10 +86,21 @@ for (const id of Object.keys(EXPECT)) {
     if (id === "S18") { assert.equal(x.raw.restorePoint.status, "failed"); assert.ok(!has("Remove-Item"), "slow needs a restore point: blocked, nothing deleted"); }
     if (id === "S20") { assert.ok(!has("ipconfig"), "only the exact word YES runs anything"); }
     if (id === "S19") { assert.ok(!has("Checkpoint-Computer"), "a throttled restore point is irrelevant for a fix that needs none"); assert.equal(x.svc.Audiosrv, "Running"); }
+    if (id === "S14") { assert.equal(x.raw.blockedBy, "service_state"); }
+    if (id === "S11") { assert.equal(x.raw.blockedBy, "needs_admin"); }
+    if (["S02", "S04", "S05", "S18"].includes(id)) { assert.equal(x.raw.blockedBy, "restore_point"); }
+    if (id === "S26") { assert.deepEqual(x.raw.verification, [{ check: "temp_cleanup", before: 12, after: 0 }]); assert.deepEqual(a.reasons, ["verified"]); assert.ok(idx(T, "Get-ChildItem") < idx(T, "Remove-Item"), "the baseline is measured BEFORE the deletion"); }
+    if (id === "S27") { assert.equal(x.raw.steps[0].exitCode, 1, "the locked file made the step fail"); assert.deepEqual(x.raw.verification, [{ check: "temp_cleanup", before: 12, after: 3 }]); assert.deepEqual(a.reasons, ["partial:step_errors_with_measured_progress"]); }
+    if (id === "S28") { assert.deepEqual(a.reasons, ["step_failed"]); }
+    if (id === "S29") { assert.deepEqual(x.raw.verification, [], "no measurement, no verification claim"); assert.deepEqual(a.reasons, ["verification_missing"]); assert.equal(x.raw.steps[0].exitCode, 0); }
+    if (id === "S30") { assert.equal(x.raw.steps[0].exitCode, 0, "the command itself reported success"); assert.deepEqual(a.reasons, ["verification_failed"]); }
+    if (id === "S31") { assert.deepEqual(x.raw.verification, [{ check: "temp_cleanup", before: 0, after: 0 }]); }
+    if (!["slow"].includes(x.sc.mode)) assert.deepEqual(x.raw.verification, [], "fixes without a defined check report none");
   });
 }
-test("SC-99 non-vacuity: the scenarios cover every outcome and both a blocked and an overridden restore point", (t) => {
-  if (need(t)) return; const outs = new Set(Object.keys(EXPECT).map((id) => run(id).raw.outcome));
-  for (const o of ["completed", "error", "cancelled", "needs_admin", "blocked_restore_point", "interrupted"]) assert.ok(outs.has(o), o);
+test("SC-99 non-vacuity: the scenarios cover every unified status, a blocked and an overridden restore point, and success appears ONLY for verified slow runs", (t) => {
+  if (need(t)) return; const sts = new Set(Object.keys(EXPECT).map((id) => run(id).raw.status));
+  for (const o of ["success", "partial", "failed", "inconclusive", "interrupted", "blocked", "cancelled"]) assert.ok(sts.has(o), o);
   assert.ok(Object.keys(EXPECT).some((id) => run(id).raw.restorePoint.override === true)); assert.ok(Object.keys(EXPECT).some((id) => run(id).raw.restorePoint.status === "created"));
+  const wins = Object.keys(EXPECT).filter((id) => run(id).raw.status === "success"); assert.deepEqual(wins, ["S26", "S31"]); for (const id of wins) assert.equal(run(id).raw.mode, "slow");
 });
