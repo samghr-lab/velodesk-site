@@ -28,6 +28,14 @@ test("KA-01b decodeIcaclsSave: UTF-16LE with BOM, UTF-16LE WITHOUT BOM (the real
   for (const b of [Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, "utf16le")]), Buffer.from(text, "utf16le"), Buffer.from(text, "utf8"), Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(text)])]) {
     const p = parseSddl(decodeIcaclsSave(b)); assert.equal(p.present, true); assert.equal(p.protected, true); assert.equal(p.aces[0].sid, "S-1-5-18"); }
 });
+test("KA-01c the alias LA (built-in Administrator account, as icacls prints it) resolves to <machine SID>-500 so the owner is recognised", () => {
+  const ME500 = "S-1-5-21-1111-2222-3333-500", prof = "D:PAI" + A("SY", "FA", "OICI") + A("BA", "FA", "OICI") + A("LA", "FA", "OICI");
+  assert.equal(parseSddl(prof, { currentSid: ME500 }).aces[2].sid, ME500);
+  assert.equal(evaluateKeyDir(prof, { allowedSids: [ME500], currentSid: ME500 }).ok, true);
+  assert.equal(evaluateKeyDir(prof, { allowedSids: [ME], currentSid: ME }).ok, false, "LA is NOT the current user here: another account with full control");
+  assert.equal(evaluateKeyDir(prof, { allowedSids: [ME500] }).ok, false, "without the current SID the alias stays unknown and closed");
+  assert.equal(evaluateKeyFile("D:P" + A("LA") + A("SY"), { allowedSids: [ME500, SID_SYSTEM], currentSid: ME500 }).ok, true);
+});
 test("KA-02 parseRights: known letters, unknown letters and garbage fail CLOSED (treated as everything)", () => {
   assert.equal(parseRights("FR").known, true); assert.equal(isWriteClass(parseRights("FR").mask), false); assert.equal(isWriteClass(parseRights("0x1200a9").mask), false);
   for (const w of ["FA", "FW", "GA", "GW", "0x1301bf", "0x2", "0x4", "0x40", "0x10000", "0x40000", "0x80000", "0x100", "0x10"]) assert.equal(isWriteClass(parseRights(w).mask), true, w);
