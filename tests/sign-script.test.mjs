@@ -72,6 +72,19 @@ test("SG-03 key source: release needs exactly one source; the thumbprint is 40 h
   assert.equal(ks("$true", "", good, "", "", "pw", outside).reason, "pfx_inside_project", "a root that CONTAINS the key folder refuses too");
   assert.equal(ks("$true", "", good, "", "", "pw", path.join(tmp, "pro")).ok, true, "prefix of a sibling name is not 'inside'");
 });
+test("SG-03b F7 a .pfx others can read is refused (Windows ACL entries), and an unreadable ACL refuses too", (t) => {
+  if (need(t)) return;
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "vd-sg-")), proj = path.join(tmp, "proj"), outside = path.join(tmp, "keys"); fs.mkdirSync(proj); fs.mkdirSync(outside);
+  const good = path.join(outside, "owner.pfx"); fs.writeFileSync(good, "x");
+  const ME = "S-1-5-21-1-2-3-1001", E = (sid, type = "Allow") => `[pscustomobject]@{Sid='${sid}';Type='${type}'}`;
+  const acl = (entries, cur = ME, check = "$true") => json(`Test-VdKeySource $true '' '${good}' '' '' 'pw' '${proj}' ${check} @(${entries.join(",")}) '${cur}'`);
+  assert.deepEqual(acl([E(ME), E("S-1-5-18"), E("S-1-5-32-544")]), { ok: true, reason: "ok", source: "pfx" });
+  for (const sid of ["S-1-5-32-545", "S-1-5-11", "S-1-1-0", "S-1-5-21-9-9-9-500"]) assert.equal(acl([E(ME), E(sid)]).reason, "pfx_acl_too_open", sid);
+  assert.equal(acl([E(ME), E("S-1-5-32-545", "Deny")]).ok, true, "a Deny entry only restricts");
+  assert.equal(acl([], ME).reason, "pfx_acl_unverifiable"); assert.equal(acl([E(ME)], "").reason, "pfx_acl_unverifiable", "no current SID => closed");
+  assert.equal(json(`Test-VdKeySource $true '' '${good}' '' '' 'pw' '${proj}' $true $null '${ME}'`).reason, "pfx_acl_unverifiable", "ACL could not be read => closed");
+  assert.equal(json(`Test-VdKeySource $true '' '${good}' '' '' 'pw' '${proj}' $false $null ''`).ok, true, "the check is Windows-only (CheckAcl off elsewhere)");
+});
 test("SG-04 the script itself refuses before touching any certificate: exit 2, a clear reason, nothing signed", (t) => {
   if (need(t)) return;
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "vd-sg-")); const sums = path.join(tmp, "public", "SHA256SUMS.txt"); fs.mkdirSync(path.join(tmp, "public", "assets"), { recursive: true });

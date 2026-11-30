@@ -46,38 +46,61 @@ switch($Only){
   Rec 'SP-06' 'NOT_TESTED' 'restoring the machine from the restore point' 'a restore needs a reboot of the runner and cannot be driven or observed from inside one job; no VM snapshot exists on a GitHub-hosted runner'
 }
 'acl' {
-  $nodeOut=@{}
-  $locs=[ordered]@{ 'profile-temp'=$env:TEMP; 'runner-temp'=$env:RUNNER_TEMP; 'profile-documents'=[Environment]::GetFolderPath('MyDocuments'); 'c-root-folder'='C:\vd-keys' }
-  $pw='Vd!'+[guid]::NewGuid().ToString('N').Substring(0,14)+'aA1'
-  $sec=ConvertTo-SecureString $pw -AsPlainText -Force; $cred=$null
+  # F7 verification of the FIXED code on real Windows: tools/seal.mjs --gen-key must (a) succeed only where the folder is safe and then really protect the file, (b) refuse elsewhere and leave no key,
+  # (c) refuse to USE a key others can read, and Sign-VeloDesk.ps1 must refuse a .pfx others can read. Verdicts rest on ACLs and a live access test by a standard user, never on chmod.
+  $pw='Vd!'+[guid]::NewGuid().ToString('N').Substring(0,14)+'aA1'; $sec=ConvertTo-SecureString $pw -AsPlainText -Force; $cred=$null
   try{ if(Get-LocalUser vdtest -ErrorAction SilentlyContinue){ Remove-LocalUser vdtest }; New-LocalUser -Name vdtest -Password $sec -PasswordNeverExpires -AccountNeverExpires | Out-Null; $cred=New-Object System.Management.Automation.PSCredential('.\vdtest',$sec); Rec 'ACL-00' 'INFO' 'unprivileged local test user' 'vdtest created (standard user, not in Administrators)' }catch{ Rec 'ACL-00' 'INCONCLUSIVE' 'unprivileged local test user' $_.Exception.Message }
-  foreach($k in $locs.Keys){
-    $base=$locs[$k]; if(-not $base){ Rec "ACL-$k" 'INCONCLUSIVE' 'location' 'path not available'; continue }
-    $dir=Join-Path $base ('vd-key-'+[guid]::NewGuid().ToString('N').Substring(0,6)); New-Item -ItemType Directory -Force -Path $dir | Out-Null
-    $g=& node (Join-Path $root 'tools\seal.mjs') --gen-key $dir 2>&1 | Out-String
-    $f=Join-Path $dir 'velodesk-manifest-private.pem'
-    if(-not (Test-Path $f)){ Rec "ACL-$k" 'FAIL' 'key generation by tools/seal.mjs' $g.Trim(); continue }
-    $acl=Get-Acl $f; $rows=@(); $exposed=@()
-    foreach($ace in $acl.Access){ try{ $sid=$ace.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value }catch{ $sid='?' }; $rows+=("{0}[{1}] {2} {3} inherited={4}" -f $ace.IdentityReference,$sid,$ace.AccessControlType,$ace.FileSystemRights,$ace.IsInherited)
-      if($ace.AccessControlType -eq 'Allow' -and $sid -in @('S-1-1-0','S-1-5-11','S-1-5-32-545') -and ($ace.FileSystemRights.ToString() -match 'Read|Modify|FullControl|Write')){ $exposed+=("{0}:{1}" -f $ace.IdentityReference,$ace.FileSystemRights) } }
-    Rec "ACL-$k-owner" 'INFO' "$f" ("owner={0}" -f $acl.Owner)
-    Rec "ACL-$k-icacls" 'INFO' 'icacls output' ((& icacls $f 2>&1 | Out-String) -replace "\s+"," ")
-    Rec "ACL-$k-aces" 'INFO' 'ACEs' ($rows -join ' || ')
-    if($exposed.Count){ Rec "ACL-$k-exposure" 'FAIL' 'broad principals (Everyone / Authenticated Users / Users) can read the private key by ACL' ($exposed -join ', ') } else { Rec "ACL-$k-exposure" 'PASS' 'no Everyone / Authenticated Users / Users ACE grants access to the key file' 'ACL only; see the live access test next' }
-    if($cred){
-      $probe=Join-Path $OutDir ("probe-$k.txt"); Remove-Item $probe -ErrorAction SilentlyContinue
-      $cmd="try{ `$t=Get-Content -LiteralPath '$f' -TotalCount 1 -ErrorAction Stop; 'READABLE' }catch{ 'DENIED: '+`$_.Exception.GetType().Name }"
-      try{ $p=Start-Process -FilePath powershell.exe -ArgumentList @('-NoProfile','-Command',$cmd) -Credential $cred -WorkingDirectory $env:SystemRoot -RedirectStandardOutput $probe -RedirectStandardError (Join-Path $OutDir "probe-$k.err") -Wait -PassThru -NoNewWindow -ErrorAction Stop
-        $res=(Get-Content $probe -ErrorAction SilentlyContinue) -join ' '; $err=(Get-Content (Join-Path $OutDir "probe-$k.err") -ErrorAction SilentlyContinue) -join ' '
-        if($res -match 'READABLE'){ Rec "ACL-$k-live" 'FAIL' 'a standard user can READ the private key file' "location=$k" }
-        elseif($res -match 'DENIED'){ Rec "ACL-$k-live" 'PASS' 'a standard user is DENIED reading the private key file' $res }
-        else { Rec "ACL-$k-live" 'INCONCLUSIVE' 'live access test produced no verdict' ("out=[$res] err=[$err] exit=$($p.ExitCode)") }
-      }catch{ Rec "ACL-$k-live" 'INCONCLUSIVE' 'live access test could not run' $_.Exception.Message }
-    } else { Rec "ACL-$k-live" 'INCONCLUSIVE' 'live access test' 'no test user' }
-    $nodeOut[$k]=$f
+  function Live([string]$id,[string]$f,[string]$expect){
+    if(-not $cred){ Rec $id 'INCONCLUSIVE' 'live access test' 'no test user'; return }
+    $probe=Join-Path $OutDir ("probe-$id.txt"); $err=Join-Path $OutDir ("probe-$id.err"); Remove-Item $probe -ErrorAction SilentlyContinue
+    $cmd="try{ `$t=Get-Content -LiteralPath '$f' -TotalCount 1 -ErrorAction Stop; 'READABLE' }catch{ 'DENIED: '+`$_.Exception.GetType().Name }"
+    try{ $p=Start-Process -FilePath powershell.exe -ArgumentList @('-NoProfile','-Command',$cmd) -Credential $cred -WorkingDirectory $env:SystemRoot -RedirectStandardOutput $probe -RedirectStandardError $err -Wait -PassThru -NoNewWindow -ErrorAction Stop
+      $res=(Get-Content $probe -ErrorAction SilentlyContinue) -join ' '
+      if($res -match 'READABLE'){ Rec $id $(if($expect -eq 'READABLE'){'INFO'}else{'FAIL'}) 'standard user can READ the file' ($f) }
+      elseif($res -match 'DENIED'){ Rec $id $(if($expect -eq 'DENIED'){'PASS'}else{'INFO'}) 'standard user is DENIED reading the file' $res }
+      else { Rec $id 'INCONCLUSIVE' 'live access test produced no verdict' ("out=[$res] err=[$((Get-Content $err -ErrorAction SilentlyContinue) -join ' ')] exit=$($p.ExitCode)") }
+    }catch{ Rec $id 'INCONCLUSIVE' 'live access test could not run' $_.Exception.Message }
   }
+  function Aces([string]$f){ ((Get-Acl $f).Access | ForEach-Object { try{$sid=$_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value}catch{$sid='?'}; "{0}[{1}] {2} {3} inh={4}" -f $_.IdentityReference,$sid,$_.AccessControlType,$_.FileSystemRights,$_.IsInherited }) -join ' || ' }
+  $node=(Get-Command node).Source; $seal=Join-Path $root 'tools\seal.mjs'
+  $locs=[ordered]@{ 'profile-temp'=$env:TEMP; 'profile-documents'=[Environment]::GetFolderPath('MyDocuments'); 'runner-temp'=$env:RUNNER_TEMP; 'c-root-folder'='C:\vd-keys' }
+  foreach($k in $locs.Keys){
+    $dir=Join-Path $locs[$k] ('vd-key-'+[guid]::NewGuid().ToString('N').Substring(0,6)); $key=Join-Path $dir 'velodesk-manifest-private.pem'
+    $o=(& $node $seal --gen-key $dir 2>&1 | Out-String).Trim(); $code=$LASTEXITCODE; Write-Host "SEAL-OUTPUT[$k] exit=$code :: $o"
+    $safe = ($k -like 'profile-*')
+    if($safe){
+      if($code -eq 0 -and (Test-Path $key)){ Rec "ACL-$k-gen" 'PASS' 'gen-key succeeded in a user-profile folder' "exit=0" }else{ Rec "ACL-$k-gen" 'FAIL' 'gen-key should succeed in a user-profile folder' "exit=$code $o" }
+      if(Test-Path $key){ $acl=Get-Acl $key; Rec "ACL-$k-aces" 'INFO' 'ACEs of the generated key' ("owner=$($acl.Owner) protected=$($acl.AreAccessRulesProtected) :: "+(Aces $key))
+        $bad=@($acl.Access | Where-Object { $_.AccessControlType -eq 'Allow' } | ForEach-Object { try{$_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value}catch{'?'} } | Where-Object { $_ -notin @([Security.Principal.WindowsIdentity]::GetCurrent().User.Value,'S-1-5-18') })
+        Rec "ACL-$k-acl" $(if($acl.AreAccessRulesProtected -and $bad.Count -eq 0){'PASS'}else{'FAIL'}) 'ACL is protected and names only the owner and SYSTEM' ("foreign=[$($bad -join ',')] protected=$($acl.AreAccessRulesProtected)")
+        Live "ACL-$k-live" $key 'DENIED'
+        $u=(& $node -e "import('file:///'+process.argv[1].replace(/\\/g,'/')).then(m=>{m.assertKeyUsable(process.argv[2]);console.log('USABLE')}).catch(e=>{console.log('REFUSED '+e.message);process.exit(1)})" (Join-Path $root 'lib\integrity\key-acl.mjs') $key 2>&1 | Out-String).Trim()
+        Rec "ACL-$k-usable" $(if($u -match 'USABLE'){'PASS'}else{'FAIL'}) 'assertKeyUsable accepts the key it just made' $u }
+    } else {
+      Rec "ACL-$k-gen" $(if($code -eq 2 -and $o -match 'key_protection_insufficient'){'PASS'}else{'FAIL'}) 'gen-key REFUSES in a folder other users can write to' "exit=$code :: $o"
+      Rec "ACL-$k-nokey" $(if(-not (Test-Path $key)){'PASS'}else{'FAIL'}) 'no private key file was left behind' "exists=$(Test-Path $key)"
+      if(Test-Path $key){ Live "ACL-$k-leak" $key 'READABLE' }
+    }
+  }
+  # (c) a key that ALREADY sits in a broad-ACL folder (made by any other tool): the baseline exposure, and the use-check must refuse it
+  $bd='C:\vd-keys\existing'; New-Item -ItemType Directory -Force $bd | Out-Null; $bk=Join-Path $bd 'existing-private.pem'; Set-Content $bk '-----BEGIN PRIVATE KEY-----' 
+  Rec 'ACL-existing-aces' 'INFO' 'ACEs of a plainly written key in a broad folder' (Aces $bk)
+  Live 'ACL-existing-live' $bk 'READABLE'
+  $u=(& $node -e "import('file:///'+process.argv[1].replace(/\\/g,'/')).then(m=>{m.assertKeyUsable(process.argv[2]);console.log('USABLE')}).catch(e=>{console.log('REFUSED '+e.message);process.exit(1)})" (Join-Path $root 'lib\integrity\key-acl.mjs') $bk 2>&1 | Out-String).Trim()
+  Rec 'ACL-existing-use' $(if($u -match 'REFUSED'){'PASS'}else{'FAIL'}) 'seal refuses to USE a key that others can read' $u
+  # (d) the Sign-VeloDesk.ps1 .pfx check on a real certificate file
+  try{
+    $cert=New-SelfSignedCertificate -Subject 'CN=VeloDesk Test Sign' -Type CodeSigningCert -CertStoreLocation Cert:\CurrentUser\My -NotAfter (Get-Date).AddDays(90)
+    $pfxPw=ConvertTo-SecureString 'Pfx-Test-Pw-1!' -AsPlainText -Force; $pfx='C:\vd-keys\existing\test.pfx'; Export-PfxCertificate -Cert $cert -FilePath $pfx -Password $pfxPw | Out-Null
+    $env:VD_SIGNING_PFX_PASSWORD='Pfx-Test-Pw-1!'
+    $o=(& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'tools\Sign-VeloDesk.ps1') -Release -PfxPath $pfx 2>&1 | Out-String).Trim(); $c=$LASTEXITCODE
+    Rec 'ACL-pfx-open' $(if($c -eq 2 -and $o -match 'pfx_acl_too_open'){'PASS'}else{'FAIL'}) 'Sign-VeloDesk.ps1 refuses a .pfx others can read' "exit=$c :: $o"
+    & icacls $pfx /inheritance:r /grant:r "$($env:USERNAME):(F)" 'SYSTEM:(F)' | Out-Null
+    $o=(& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'tools\Sign-VeloDesk.ps1') -Release -PfxPath $pfx 2>&1 | Out-String).Trim(); $c=$LASTEXITCODE
+    Rec 'ACL-pfx-locked' $(if($o -notmatch 'pfx_acl'){'PASS'}else{'FAIL'}) 'after locking the .pfx ACL the ACL check no longer refuses (a later, different refusal such as self-signed-in-release is expected and fine)' "exit=$c :: $o"
+    Remove-Item $pfx -Force -ErrorAction SilentlyContinue; Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" -ErrorAction SilentlyContinue
+  }catch{ Rec 'ACL-pfx' 'INCONCLUSIVE' 'pfx ACL test could not run' $_.Exception.Message }
   Rec 'ACL-90' 'INFO' 'device key (CNG)' 'the Agent device key is a user-scope CNG key (ExportPolicy None, verified in the core step); its protection comes from the per-user key store ACLs, which this step does not enumerate'
-  Rec 'ACL-91' 'INFO' 'chmod is NOT evidence' 'seal.mjs writes mode 0o600, which Node ignores on NTFS; the verdicts above rest on ACLs and a live access test only'
   Get-LocalUser vdtest -ErrorAction SilentlyContinue | Remove-LocalUser -ErrorAction SilentlyContinue
 }
 'core' {

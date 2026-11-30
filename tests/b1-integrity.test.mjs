@@ -1,5 +1,6 @@
 /* B1 integrity & supply chain: sign-then-hash manifest, seal tool, browser verifier, signed Agent results (nonce + device binding).
    Evidence level: [source-proven] + [simulated] (fake store). Nothing here was run on Windows or Netlify; Authenticode signing is simulated by editing the file. */
+import { assertKeyUsable } from "../lib/integrity/key-acl.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -86,7 +87,11 @@ test("seal: the private key cannot be generated inside the project", async () =>
   const r = spawnSync(process.execPath, ["tools/seal.mjs", "--gen-key", path.resolve("keys-test")], { encoding: "utf8" });
   assert.equal(r.status, 2); assert.ok(!fs.existsSync("keys-test"));
   const out = fs.mkdtempSync(path.join(os.tmpdir(), "vd-key-")); const g = spawnSync(process.execPath, ["tools/seal.mjs", "--gen-key", out], { encoding: "utf8" });
-  assert.equal(g.status, 0); assert.match(g.stdout, /fingerprint.*[0-9a-f]{64}/); assert.equal((fs.statSync(path.join(out, "velodesk-manifest-private.pem")).mode & 0o077), 0, "private key file is owner-only");
+  assert.equal(g.status, 0, g.stderr); assert.match(g.stdout, /fingerprint.*[0-9a-f]{64}/);
+  // F7: "mode 600" is meaningless on NTFS (the first real Windows run showed mode 0o66 there). On Windows the decision is the real ACL (icacls/SDDL), elsewhere the POSIX mode.
+  const key = path.join(out, "velodesk-manifest-private.pem");
+  if (process.platform === "win32") assert.equal(assertKeyUsable(key), true, "private key ACL: only the owner and SYSTEM (or admins) may hold it, and the folder is not writable by others");
+  else assert.equal((fs.statSync(key).mode & 0o077), 0, "private key file is owner-only");
 });
 
 /* ---------- browser verifier (public/fix/integrity.js) run with real WebCrypto ---------- */

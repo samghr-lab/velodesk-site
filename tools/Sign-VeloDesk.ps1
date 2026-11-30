@@ -33,7 +33,21 @@ function Test-VdSigningCert($Cert,[datetime]$Now,[bool]$ReleaseMode=$false,[int]
   return @{ok=$true;reason='ok'}
 }
 # Validates the key-source arguments without touching any certificate store. Returns @{ok;reason;source}.
-function Test-VdKeySource([bool]$Release,[string]$Thumbprint,[string]$PfxPath,[string]$EnvThumbprint,[string]$EnvPfx,[string]$EnvPfxPassword,[string]$ProjectRoot){
+# F7: who may hold a .pfx. Entries = objects with Sid and Type ('Allow'|'Deny'), read from the file's real NTFS ACL (Get-VdAclEntries). Allowed: the current user, SYSTEM, Administrators.
+# Any other Allow entry (Users, Authenticated Users, Everyone, another account) refuses. When the ACL cannot be read the answer is refuse (fail closed).
+function Test-VdPfxAcl([object[]]$Entries,[string]$CurrentSid){
+  if(-not $CurrentSid -or $null -eq $Entries -or $Entries.Count -eq 0){return @{ok=$false;reason='pfx_acl_unverifiable'}}
+  $allowed=@($CurrentSid,'S-1-5-18','S-1-5-32-544'); $foreign=@()
+  foreach($e in $Entries){ if([string]$e.Type -eq 'Allow' -and ($allowed -notcontains [string]$e.Sid)){ $foreign+=[string]$e.Sid } }
+  if($foreign.Count){return @{ok=$false;reason='pfx_acl_too_open';foreign=($foreign -join ',')}}
+  return @{ok=$true;reason='ok'}
+}
+function Get-VdAclEntries([string]$Path){
+  try{ $acl=Get-Acl -LiteralPath $Path -ErrorAction Stop; $out=@()
+    foreach($a in $acl.Access){ try{$sid=$a.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value}catch{$sid='?'}; $out+=[pscustomobject]@{Sid=$sid;Type=[string]$a.AccessControlType} }
+    return ,$out }catch{ return $null }
+}
+function Test-VdKeySource([bool]$Release,[string]$Thumbprint,[string]$PfxPath,[string]$EnvThumbprint,[string]$EnvPfx,[string]$EnvPfxPassword,[string]$ProjectRoot,[bool]$CheckAcl=$false,[object[]]$AclEntries=$null,[string]$CurrentSid=''){
   if(-not $Release){return @{ok=$true;reason='ok';source='default'}}
   $tp=if($Thumbprint){$Thumbprint}else{$EnvThumbprint}; $pfx=if($PfxPath){$PfxPath}else{$EnvPfx}
   if($tp -and $pfx){return @{ok=$false;reason='ambiguous_key_source'}}
@@ -44,6 +58,7 @@ function Test-VdKeySource([bool]$Release,[string]$Thumbprint,[string]$PfxPath,[s
   $full=[IO.Path]::GetFullPath($pfx); $rootFull=[IO.Path]::GetFullPath($ProjectRoot).TrimEnd('\','/')
   if($full.StartsWith($rootFull+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)){return @{ok=$false;reason='pfx_inside_project'}}
   if([string]::IsNullOrEmpty($EnvPfxPassword)){return @{ok=$false;reason='pfx_password_missing'}}
+  if($CheckAcl){ $a=Test-VdPfxAcl $AclEntries $CurrentSid; if(-not $a.ok){return @{ok=$false;reason=$a.reason}} }
   return @{ok=$true;reason='ok';source='pfx'}
 }
 # After signing: the file must carry a signature by the expected certificate whose hash matches the content.
@@ -60,7 +75,10 @@ if($MyInvocation.InvocationName -eq '.'){return}   # dot-sourced by the tests: f
 $root = if($Root){$Root}else{Split-Path -Parent $PSScriptRoot}
 $files = @("public\health\Collect-VeloDesk.ps1","public\audit\VeloDesk-Export.ps1","public\fix\VeloDesk-Agent.ps1") | ForEach-Object { Join-Path $root $_ } | Where-Object { Test-Path $_ }
 
-$ks = Test-VdKeySource ([bool]$Release) $Thumbprint $PfxPath $env:VD_SIGNING_THUMBPRINT $env:VD_SIGNING_PFX $env:VD_SIGNING_PFX_PASSWORD $root
+$onWin = ($env:OS -eq 'Windows_NT'); $pfxNow = if($PfxPath){$PfxPath}else{$env:VD_SIGNING_PFX}
+$aclEntries = $null; $curSid = ''
+if($onWin -and $Release -and $pfxNow -and (Test-Path -LiteralPath $pfxNow -PathType Leaf)){ $aclEntries = Get-VdAclEntries $pfxNow; $curSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value }
+$ks = Test-VdKeySource ([bool]$Release) $Thumbprint $PfxPath $env:VD_SIGNING_THUMBPRINT $env:VD_SIGNING_PFX $env:VD_SIGNING_PFX_PASSWORD $root $onWin $aclEntries $curSid
 if(-not $ks.ok){ Write-Host "Refused: $($ks.reason). Nothing was signed." -ForegroundColor Red; exit 2 }
 
 if($Release){

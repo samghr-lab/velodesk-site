@@ -8,6 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildManifest, signManifest, verifyManifest, checkFiles, generateSigningKey, keyFingerprint } from "../lib/integrity/manifest.mjs";
+import { writeProtectedKey, assertKeyUsable } from "../lib/integrity/key-acl.mjs";
 
 const HERE = fileURLToPath(import.meta.url), ROOT = path.resolve(path.dirname(HERE), "..");
 export const TRACKED = ["public/fix/VeloDesk-Agent.ps1", "public/fix/catalog.js", "public/fix/integrity.js", "netlify/functions/_catalog.js", "public/health/Collect-VeloDesk.ps1", "public/health/fixes.js", "public/audit/VeloDesk-Export.ps1", "public/fr/index.html", "public/ar/index.html"];
@@ -48,12 +49,15 @@ if (isMain) {
   if (a[0] === "--gen-key") {
     const dir = path.resolve(a[1] || ""); if (!a[1]) { console.error("usage: --gen-key <dir outside the project>"); process.exit(2); }
     if (dir === ROOT || dir.startsWith(ROOT + path.sep)) { console.error("refusing: the private key must NOT be inside the project"); process.exit(2); }
-    fs.mkdirSync(dir, { recursive: true }); const k = generateSigningKey();
-    fs.writeFileSync(path.join(dir, "velodesk-manifest-private.pem"), k.privateKeyPem, { mode: 0o600 });
+    const k = generateSigningKey();
+    try { writeProtectedKey(dir, "velodesk-manifest-private.pem", k.privateKeyPem); }   // F7: on Windows the file ACL is locked and VERIFIED before and after the secret is written; on failure no key file is left
+    catch (e) { console.error("refusing: " + e.message + "\nNo private key was written. Choose a folder under your own user profile, or fix the folder's permissions."); process.exit(2); }
     fs.writeFileSync(path.join(dir, "velodesk-manifest-public.pem"), k.publicKeyPem);
     console.log("public key fingerprint (SHA-256 of SPKI): " + keyFingerprint(k.publicKeyPem) + "\nPublish it OFF-site. Copy the public PEM to " + PUBKEY); process.exit(0);
   }
   if (a.includes("--check")) { const r = checkSeal(); console.log(JSON.stringify(r)); process.exit(r.ok ? 0 : 1); }
-  const kp = process.env.VD_SIGNING_KEY; const r = seal({ privateKeyPem: kp ? fs.readFileSync(kp, "utf8") : null });
+  const kp = process.env.VD_SIGNING_KEY;
+  if (kp) { try { assertKeyUsable(path.resolve(kp)); } catch (e) { console.error("refusing to sign: " + e.message); process.exit(2); } }   // F7: never use a key that others can read or replace
+  const r = seal({ privateKeyPem: kp ? fs.readFileSync(kp, "utf8") : null });
   console.log(`manifest v${r.manifest.version} ${r.changed ? "(updated)" : "(unchanged)"} ${r.signed ? "SIGNED" : "UNSIGNED (set VD_SIGNING_KEY to sign)"}`);
 }
