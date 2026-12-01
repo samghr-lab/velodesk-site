@@ -68,10 +68,26 @@ $ExitTable=@{
 }
 $VerifyRequired=@{
  slow=@('temp_cleanup')
+ dns=@('dns_resolve')
+ network=@('dns_resolve','net_gateway','net_web')
+ printer=@('spool_files')
+ explorer=@('process_state')
 }
 $PartialCapable=@{
  slow=$true
+ printer=$true
 }
+$VerifyServices=@{
+ audio=@('Audiosrv')
+ printer=@('Spooler')
+ update=@('wuauserv','bits')
+}
+$FaultRequired=@{
+ dns=$true
+ network=$true
+ printer=$true
+}
+$DnsNames=@('microsoft.com','cloudflare.com','wikipedia.org')
 # <<< END GENERATED <<<
 
 # ---------- canonical JSON: byte-identical to lib/integrity/manifest.mjs canonicalJson (sorted keys, JSON.stringify escaping, integers only) ----------
@@ -172,8 +188,15 @@ function Get-ProcessExitCode([string]$Outcome){
 # ---------- Phase 2: unified result status (mirror of lib/fix/result-v4.mjs; the SERVER decides again from its own copy and never believes a claim that is rosier than the evidence) ----------
 # A finished command is NOT proof the problem is gone: without a measured check for the fix the status is 'inconclusive', never 'success'.
 function Get-VdCheckJudge($v){
- if($v.check -eq 'temp_cleanup'){return @{pass=(($v.before -eq 0) -or ($v.after -lt $v.before));progress=($v.after -lt $v.before)}}
- return @{pass=$false;progress=$false}
+ switch([string]$v.check){
+  'temp_cleanup'{return @{pass=(($v.before -eq 0) -or ($v.after -lt $v.before));progress=($v.after -lt $v.before);fault=($v.before -gt 0)}}
+  'dns_resolve'{return @{pass=($v.after -ge 2);progress=(($null -ne $v.before) -and ($v.after -gt $v.before));fault=$(if($null -eq $v.before){$null}else{[bool]($v.before -lt 2)})}}
+  'net_web'{return @{pass=($v.after -ge 1);progress=(($null -ne $v.before) -and ($v.after -gt $v.before));fault=$(if($null -eq $v.before){$null}else{[bool]($v.before -eq 0)})}}
+  'net_gateway'{$rk=@{none=0;present=1;answers=2}; return @{pass=([string]$v.after -ne 'none');progress=(($null -ne $v.before) -and ($rk[[string]$v.after] -gt $rk[[string]$v.before]));fault=$(if($null -eq $v.before){$null}else{[bool]([string]$v.before -eq 'none')})}}
+  'spool_files'{return @{pass=($v.after -eq 0);progress=(($null -ne $v.before) -and ($v.after -lt $v.before));fault=$(if($null -eq $v.before){$null}else{[bool]($v.before -gt 0)})}}
+  'process_state'{return @{pass=(($v.after -ge 1) -and ($v.replaced -eq $true));progress=$false;fault=$null}}
+ }
+ return @{pass=$false;progress=$false;fault=$null}
 }
 function Get-ResultStatus([string]$Fix,[string]$State,$steps,$services,$verification){
  if($State -eq 'interrupted'){return 'interrupted'}
@@ -182,17 +205,27 @@ function Get-ResultStatus([string]$Fix,[string]$State,$steps,$services,$verifica
   if($s.finalState -ne $s.originalState -and -not ($s.originalState -eq 'stopped' -and $s.finalState -eq 'running' -and $s.restartAttempted)){return 'failed'}
  }
  $failed=@($steps | Where-Object{(Get-ExitClass $_.tool $_.exitCode) -eq 'failed'}); $reboot=@($steps | Where-Object{(Get-ExitClass $_.tool $_.exitCode) -eq 'needs_reboot'})
- $req=@(); if($VerifyRequired.ContainsKey($Fix)){$req=@($VerifyRequired[$Fix])}
- $judge=@{}; foreach($v in @($verification)){ if($v){$judge[[string]$v.check]=(Get-VdCheckJudge $v)} }
- $have=($req.Count -gt 0); $allPass=$have; $progress=$false
- foreach($c in $req){ if(-not $judge.ContainsKey($c)){$have=$false;$allPass=$false}else{ if(-not $judge[$c].pass){$allPass=$false}; if($judge[$c].progress){$progress=$true} } }
+ # items = every required measurement (checks + required service states): missing / pass / progress / fault
+ $items=@(); $by=@{}; foreach($v in @($verification)){ if($v){$by[[string]$v.check]=$v} }
+ if($VerifyRequired.ContainsKey($Fix)){ foreach($c in @($VerifyRequired[$Fix])){ if($by.ContainsKey($c)){$j=Get-VdCheckJudge $by[$c]; $items+=,@{missing=$false;pass=$j.pass;progress=$j.progress;fault=$j.fault}}else{$items+=,@{missing=$true}} } }
+ if($VerifyServices.ContainsKey($Fix)){ foreach($n in @($VerifyServices[$Fix])){ $sv=$null; foreach($s in $services){ if($s.name -eq $n){$sv=$s;break} }
+   if($sv){$items+=,@{missing=$false;pass=($sv.finalState -eq 'running');progress=(($sv.originalState -ne 'running') -and ($sv.finalState -eq 'running'));fault=[bool]($sv.originalState -ne 'running')}}else{$items+=,@{missing=$true}} } }
+ $measured=@($items | Where-Object{-not $_.missing}); $missing=@($items | Where-Object{$_.missing}); $unhealthy=@($measured | Where-Object{-not $_.pass})
+ $progress=(@($measured | Where-Object{$_.progress}).Count -gt 0); $haveAll=($items.Count -gt 0 -and $missing.Count -eq 0)
  if($failed.Count -gt 0){
   $onlyPs=($failed.Count -eq @($failed | Where-Object{$_.tool -eq 'powershell'}).Count)
-  if($PartialCapable.ContainsKey($Fix) -and $PartialCapable[$Fix] -and $onlyPs -and $have -and $progress){return 'partial'}
+  if($PartialCapable.ContainsKey($Fix) -and $PartialCapable[$Fix] -and $onlyPs -and $haveAll -and $progress){return 'partial'}
   return 'failed'
  }
- if($req.Count -eq 0 -or -not $have){return 'inconclusive'}
- if(-not $allPass){return 'failed'}
+ if($items.Count -eq 0){return 'inconclusive'}
+ # measurements that cannot all be true together are never a verdict
+ $g=$by['net_gateway']; $w=$by['net_web']; $pp=$by['process_state']
+ if($g -and $w -and [string]$g.after -eq 'none' -and $w.after -gt 0){return 'inconclusive'}
+ if($g -and $w -and [string]$g.before -eq 'none' -and $null -ne $w.before -and $w.before -gt 0){return 'inconclusive'}
+ if($pp -and $pp.after -eq 0 -and $pp.replaced -eq $true){return 'inconclusive'}
+ if($unhealthy.Count -gt 0){ if($progress){return 'partial'}; return 'failed' }
+ if($missing.Count -gt 0){return 'inconclusive'}
+ if($FaultRequired.ContainsKey($Fix) -and $FaultRequired[$Fix] -and @($measured | Where-Object{$_.fault -eq $true}).Count -eq 0){return 'inconclusive'}
  if($reboot.Count -gt 0){return 'inconclusive'}
  return 'success'
 }
@@ -223,6 +256,22 @@ function New-VdRestorePoint([string]$Fix,[string]$Run){
 function Get-VdServiceState([string]$Name){$s=Get-Service -Name $Name -ErrorAction SilentlyContinue; if(-not $s){return $null}; if($s.Status -eq 'Running'){return 'running'}; if($s.Status -eq 'Stopped'){return 'stopped'}; return $null}
 # read-only measurement for the slow fix: number of first-level items in %TEMP% ($null = could not be measured; then NO verification is reported and the status stays inconclusive)
 function Get-VdTempCount{ try{ $t=$env:TEMP; if([string]::IsNullOrEmpty($t)){return $null}; $n=@(Get-ChildItem -LiteralPath $t -Force -ErrorAction Stop).Count; return [int]$n }catch{ return $null } }
+# ---- Phase 3 measurements: READ-ONLY. $null = could not be measured (then the check is simply not reported and the status stays inconclusive; absence is never read as success) ----
+function Get-VdDnsCount{ try{ if(-not (Get-Command Resolve-DnsName -ErrorAction SilentlyContinue)){return $null}; $ok=0; foreach($n in $DnsNames){ try{ $r=@(Resolve-DnsName -Name $n -Type A -DnsOnly -ErrorAction Stop); if($r.Count -gt 0){$ok++} }catch{} }; return [int]$ok }catch{ return $null } }
+# none = no default route; present = a route but no answer; answers = ICMP reply OR a reachable neighbour entry. ICMP alone is never the verdict.
+function Get-VdGateway{ try{ $rt=@(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction Stop | Where-Object{ $_.NextHop -and $_.NextHop -ne '0.0.0.0' } | Sort-Object RouteMetric); if($rt.Count -eq 0){return 'none'}
+  $nh=[string]$rt[0].NextHop; $answers=$false
+  try{ if(Test-Connection -ComputerName $nh -Count 1 -Quiet -ErrorAction Stop){$answers=$true} }catch{}
+  if(-not $answers){ try{ if(@(Get-NetNeighbor -IPAddress $nh -ErrorAction Stop | Where-Object{ @('Reachable','Stale','Permanent') -contains [string]$_.State }).Count -gt 0){$answers=$true} }catch{} }
+  if($answers){return 'answers'}; return 'present' }catch{ return $null } }
+# two real requests: HTTP with a known body (a captive portal answers 200 with ANOTHER body, so it does not count) and HTTPS
+function Get-VdWebCount{ try{ $ok=0
+  try{ [Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 }catch{}
+  try{ $r=Invoke-WebRequest -Uri 'http://www.msftconnecttest.com/connecttest.txt' -UseBasicParsing -TimeoutSec 6 -ErrorAction Stop; if($r.StatusCode -eq 200 -and ([string]$r.Content).Trim() -eq 'Microsoft Connect Test'){$ok++} }catch{}
+  try{ $r=Invoke-WebRequest -Uri 'https://www.cloudflare.com/cdn-cgi/trace' -UseBasicParsing -TimeoutSec 6 -ErrorAction Stop; if($r.StatusCode -eq 200){$ok++} }catch{}
+  return [int]$ok }catch{ return $null } }
+function Get-VdSpoolCount{ try{ $d=Join-Path $env:windir 'System32\spool\PRINTERS'; $n=@(Get-ChildItem -LiteralPath $d -Force -ErrorAction Stop).Count; return [int]$n }catch{ return $null } }
+function Get-VdExplorerIds{ try{ $sid=[System.Diagnostics.Process]::GetCurrentProcess().SessionId; $ids=@(); foreach($p in @(Get-Process -Name explorer -ErrorAction SilentlyContinue)){ if($p.SessionId -eq $sid){$ids+=[int]$p.Id} }; return ,@($ids) }catch{ return $null } }
 function Invoke-VdStep([string]$Step){
  $tool=Get-StepTool $Step; if(-not $tool){return @{tool='powershell';exitCode=1}}  # an unmapped step is never run
  $Error.Clear(); $global:LASTEXITCODE=0; $code=0
@@ -299,6 +348,14 @@ if($dec.via -eq 'override_logged'){$ctx.rp.override=$true;Write-Host 'Restore po
 $orig=@{}; if($Svc.ContainsKey($Mode)){foreach($n in $Svc[$Mode]){$st=Get-VdServiceState $n; if(-not $st){Write-Host "Service $n is in a state this Agent will not touch. NOTHING was changed." -ForegroundColor Red;Stop-Early 'error'}; $orig[$n]=$st}}
 # 3. steps; the guard and the signed result are produced in `finally`, so Ctrl+C and failures still restore services and still leave evidence
 $tempBefore=$null; if($Mode -eq 'slow'){$tempBefore=Get-VdTempCount}   # read-only baseline for the slow fix's verification
+# Phase 3: read-only baselines ($null = unavailable; it is reported as null and then success is impossible for symptom fixes)
+$vb=@{}
+switch($Mode){
+ 'dns'{$vb.dns=Get-VdDnsCount}
+ 'network'{$vb.dns=Get-VdDnsCount; $vb.gw=Get-VdGateway; $vb.web=Get-VdWebCount}
+ 'printer'{$vb.spool=Get-VdSpoolCount}
+ 'explorer'{$vb.ids=Get-VdExplorerIds}
+}
 $state='running'
 try{
  foreach($st in ($x.c -split '; ')){
@@ -322,11 +379,32 @@ finally{
  if($Mode -eq 'sfc' -and $ctx.steps.Count -gt 0){$after+="Exit class sfc: $(Get-ExitClass 'sfc' $ctx.steps[0].exitCode)"}
  foreach($s in $svcEv){$after+="Service $($s.name) : $(if($s.finalState -eq 'running'){'Running'}else{'Stopped'})"}
  $ctx.after=$after
+ $measured=$false
+ try{   # a stop signal DURING the measurement cannot be caught; the inner finally still writes the signed result, as interrupted and with no measurements
+ if($state -ne 'interrupted'){   # an interrupted run is not measured: its status is interrupted whatever a half-finished measurement would say
+  switch($Mode){
+   'dns'{ $da=Get-VdDnsCount; if($null -ne $da){ $ctx.verification+=,@{check='dns_resolve';before=$vb.dns;after=[int]$da;total=$DnsNames.Count}; $after+="DNS names resolved: $($vb.dns) -> $da of $($DnsNames.Count)" } }
+   'network'{
+     $da=$null;$ga=$null;$wa=$null
+     for($i=0;$i -lt 10;$i++){ $da=Get-VdDnsCount; $ga=Get-VdGateway; $wa=Get-VdWebCount; if($null -ne $wa -and $wa -ge 1 -and $null -ne $da -and $da -ge 2){break}; Start-Sleep -Seconds 2 }   # DHCP renew takes seconds; bounded wait (about 20 s), the last measurement counts
+     if($null -ne $da){ $ctx.verification+=,@{check='dns_resolve';before=$vb.dns;after=[int]$da;total=$DnsNames.Count} }
+     if($null -ne $ga){ $ctx.verification+=,@{check='net_gateway';before=$vb.gw;after=[string]$ga} }
+     if($null -ne $wa){ $ctx.verification+=,@{check='net_web';before=$vb.web;after=[int]$wa;total=2} }
+     $after+="Network after: gateway=$ga dns=$da/$($DnsNames.Count) web=$wa/2 (before: $($vb.gw) $($vb.dns) $($vb.web))" }
+   'printer'{ $sa=Get-VdSpoolCount; if($null -ne $sa){ $ctx.verification+=,@{check='spool_files';before=$vb.spool;after=[int]$sa}; $after+="Spool files: $($vb.spool) -> $sa" } }
+   'explorer'{ $ea=Get-VdExplorerIds; if($null -ne $ea -and $null -ne $vb.ids){ $ov=@($vb.ids); $rep=(@($ea).Count -gt 0); foreach($pidNow in @($ea)){ if($ov -contains $pidNow){$rep=$false} }; $ctx.verification+=,@{check='process_state';before=@($ov).Count;after=@($ea).Count;replaced=[bool]$rep}; $after+="explorer processes: $(@($ov).Count) -> $(@($ea).Count), replaced=$rep" } }
+  }
+ }
  if($Mode -eq 'slow' -and $null -ne $tempBefore){ $tempAfter=Get-VdTempCount; if($null -ne $tempAfter){ $ctx.verification+=,@{check='temp_cleanup';before=[int]$tempBefore;after=[int]$tempAfter}; $after+="TEMP items: $tempBefore -> $tempAfter" } }
+ $measured=$true
+ }
+ finally{
+ if(-not $measured){$state='interrupted'; $ctx.verification=@()}
  $ctx.after=$after
  $ctx.outcome=Get-Outcome $state $ctx.steps $svcEv
  $ctx.status=Get-ResultStatus $Mode $state $ctx.steps $svcEv $ctx.verification
  $null=Write-VdResult (Get-SignedResult (New-ResultObject $ctx) $key) $out
  Write-Host "Result: $($ctx.status) (commands: $($ctx.outcome)). Written to $out and copied. Paste it on the VeloDesk page. Only status success means the fix was verified; inconclusive means the commands finished but nothing proves the problem is gone." -ForegroundColor Green
+ }
 }
 Finish "$($ctx.outcome)/$($ctx.status)" (Get-VdExitCodeForStatus $ctx.status $ctx.outcome)

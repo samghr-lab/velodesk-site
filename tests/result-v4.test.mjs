@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import { SCHEMA_V3, assessResult } from "../lib/fix/result-v3.mjs";
-import { SCHEMA_V4, STATUSES, LEGACY_MAP, REQUIRED_CHECKS, CHECKS, assessResult4, shapeProblems, unifyResult, judgeCheck } from "../lib/fix/result-v4.mjs";
+import { SCHEMA_V4, STATUSES, LEGACY_MAP, REQUIRED_CHECKS, REQUIRED_SERVICES, CHECKS, assessResult4, shapeProblems, unifyResult, judgeCheck } from "../lib/fix/result-v4.mjs";
 import { parseAgentPaste } from "../lib/fix/agent-result.mjs";
 import { IDS, byId } from "../lib/fix/catalog.mjs";
 import { canonicalJson, verifyBytes } from "../lib/integrity/manifest.mjs";
@@ -69,13 +69,12 @@ test("RV4-05 /4 success is impossible without measured verification: every fix, 
   for (const fx of IDS) {
     const clean = base4({ mode: fx, command: byId[fx].cmd, adminRun: byId[fx].admin, restorePoint: { status: "created", at: T0 }, steps: [{ tool: fx === "sfc" ? "sfc" : fx === "dns" ? "ipconfig" : "powershell", exitCode: 0 }] });
     const claimSuccess = assessResult4({ ...clean, status: "success" });
-    if (fx === "slow") assert.equal(claimSuccess.status, "failed", "slow without its check: the claim is refused");
-    else assert.equal(claimSuccess.status, "failed", fx + ": no verification is defined for this fix yet, so success cannot be claimed"); // overstated
+    assert.equal(claimSuccess.status, "failed", fx + ": success claimed without any measurement is refused"); // overstated
     assert.ok(claimSuccess.problems.includes("status_overstated"), fx); assert.equal(claimSuccess.ok, false); assert.equal(claimSuccess.proven, false);
     const honest = assessResult4({ ...clean, status: "inconclusive" }); assert.equal(honest.ok, true, fx + JSON.stringify(honest)); assert.equal(honest.status, "inconclusive"); assert.equal(honest.proven, false);
-    if (fx !== "slow") assert.equal(REQUIRED_CHECKS[fx], undefined, fx); // the day a check exists for a fix, this line and the table change together
+    if (fx === "sfc") { assert.equal(REQUIRED_CHECKS[fx], undefined, fx); assert.equal(REQUIRED_SERVICES[fx], undefined, fx); } // sfc has no verification: it can never be success
   }
-  assert.deepEqual(Object.keys(REQUIRED_CHECKS), ["slow"]);
+  assert.deepEqual(Object.keys(REQUIRED_CHECKS).sort(), ["dns", "explorer", "network", "printer", "slow"]); assert.deepEqual(Object.keys(REQUIRED_SERVICES).sort(), ["audio", "printer", "update"]);
   assert.equal(assessResult4(slow4()).status, "success"); assert.equal(assessResult4(slow4()).proven, true);
 });
 test("RV4-06 the verdict is never the device's to give: verification entries carry measurements only, malformed ones are refused", () => {
@@ -90,7 +89,7 @@ test("RV4-06 the verdict is never the device's to give: verification entries car
   assert.ok(shapeProblems(slow4({ verification: Array(11).fill({ check: "temp_cleanup", before: 1, after: 0 }) })).includes("bad_verification"));
   assert.deepEqual(judgeCheck({ check: "temp_cleanup", before: 12, after: 12 }), { pass: false, progress: false }); assert.deepEqual(judgeCheck({ check: "temp_cleanup", before: 0, after: 0 }), { pass: true, progress: false });
   assert.deepEqual(judgeCheck({ check: "temp_cleanup", before: 12, after: 3 }), { pass: true, progress: true }); assert.deepEqual(judgeCheck({ check: "nope" }), { pass: false, progress: false }); assert.deepEqual(judgeCheck(null), { pass: false, progress: false });
-  assert.deepEqual(Object.keys(CHECKS), ["temp_cleanup"]);
+  assert.deepEqual(Object.keys(CHECKS).sort(), ["dns_resolve", "net_gateway", "net_web", "process_state", "spool_files", "temp_cleanup"]);
 });
 test("RV4-07 slow: the partial-delete case. (step result x measured TEMP count) -> status, computed by the server from the numbers", () => {
   const ok = [{ tool: "powershell", exitCode: 0 }], err = [{ tool: "powershell", exitCode: 1 }];
@@ -191,7 +190,7 @@ test("RV4-13 end to end through the server flow: a legacy /2 result is accepted 
   const legacy = await run("dns", (id) => signResult({ schema: RESULT_SCHEMA_V2, mode: "dns", outcome: "completed", adminRun: false, command: byId.dns.cmd, after: ["ok"], ...id }, w.dk.privateKeyPem));
   assert.equal(legacy.a.ok, true, JSON.stringify(legacy.a)); assert.equal(legacy.a.result.unifiedStatus, "inconclusive"); assert.equal(legacy.a.result.originalStatus, "completed"); assert.equal(legacy.a.result.originalSchema, RESULT_SCHEMA_V2); assert.equal(legacy.a.result.authenticated, true); assert.equal(legacy.a.result.proven, false);
   const v4dns = await run("dns", (id) => signResult({ ...base4({ mode: "dns", command: byId.dns.cmd, adminRun: true, restorePoint: { status: "not_attempted" }, steps: [{ tool: "ipconfig", exitCode: 0 }], status: "inconclusive" }), ...id }, w.dk.privateKeyPem));
-  assert.equal(v4dns.a.ok, true, JSON.stringify(v4dns.a)); assert.equal(v4dns.a.result.unifiedStatus, "inconclusive"); assert.equal(v4dns.a.result.originalSchema, SCHEMA_V4); assert.deepEqual(v4dns.a.result.reasons, ["no_verification_defined_for_this_fix"]);
+  assert.equal(v4dns.a.ok, true, JSON.stringify(v4dns.a)); assert.equal(v4dns.a.result.unifiedStatus, "inconclusive"); assert.equal(v4dns.a.result.originalSchema, SCHEMA_V4); assert.deepEqual(v4dns.a.result.reasons, ["verification_missing"], "dns needs its measured check now (Phase 3)");
   const lie = await run("dns", (id) => signResult({ ...base4({ mode: "dns", command: byId.dns.cmd, adminRun: true, restorePoint: { status: "not_attempted" }, steps: [{ tool: "ipconfig", exitCode: 0 }], status: "success" }), ...id }, w.dk.privateKeyPem));
   assert.equal(lie.a.ok, true, "the signature is valid: the run settles"); assert.equal(lie.a.result.unifiedStatus, "failed", "but a success claimed without proof is never reported as success"); assert.equal(lie.a.result.proven, false); assert.ok(lie.a.result.problems.includes("status_overstated"));
   assert.equal((await rs.acceptResult(T, legacy.raw, { runId: legacy.runId, fixId: "dns" })).ok, false, "replay of the same result is refused");

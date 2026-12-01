@@ -1,7 +1,7 @@
 <# Windows 11 validation harness (TEST ONLY, isolated from production code). It never edits the Agent, the fixes, the trees or /demo.
    It runs on a GitHub-hosted Windows 11 runner (a CI runner, NOT a VM owned by the owner, NO snapshot). Every result is printed as: [CLASS] id :: what :: detail
    Classes: PASS / FAIL / BLOCKED / NOT_TESTED / INCONCLUSIVE / INFO.  Run in Windows PowerShell 5.1 as Administrator.
-   Sections (-Only): env, sysprot, acl, core, fixes, sec, sfc, network #>
+   Sections (-Only): env, sysprot, acl, core, fixes, sec, sfc, network, phase3 #>
 param([Parameter(Mandatory)][string]$Only,[Parameter(Mandatory)][string]$OutDir)
 $ErrorActionPreference='Continue'
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
@@ -211,6 +211,65 @@ switch($Only){
   # Phase 2 expectation (a locked file is the normal case): the removable files are gone, the step reports errors, the measured count dropped => partial, exit 7, server agrees
   Rec 'SLOWDIAG-02' $(if($r.code -eq 7 -and $jd.status -eq 'partial' -and $vd.code -eq 0 -and (Test-Path $held) -and @($canary | Where-Object { Test-Path $_ }).Count -eq 0){'PASS'}else{'FAIL'}) 'slow with a locked file is a PARTIAL result (not error, not success), proven by the measured TEMP count and re-judged by the server code' ("exit={0}; status={1}; verification={2}" -f $r.code,$jd.status,$ver)
   Remove-Item $held -ErrorAction SilentlyContinue
+}
+'phase3' {
+  # Phase 3 (verification engine) on real Windows: each case states the expected unified status and the server verifier (the same code the platform runs) must agree. exit 0 of a command is never the evidence.
+  $null=Ensure-Enroll
+  function Ver3($j){ if($j -and $j.verification){ (@($j.verification) | ForEach-Object { "{0}:{1}->{2}{3}" -f $_.check,$_.before,$_.after,$(if($null -ne $_.replaced){"/replaced=$($_.replaced)"}else{''}) }) -join ', ' } else { '-' } }
+  function Case3($id,$what,$mode,$expStatus,$expExit,$ctxText){
+    $o=Join-Path $OutDir "$id.json"; $r=Run-Agent $mode 'YES' 'log_override' $o
+    if(-not (Test-Path $o)){ Rec $id 'FAIL' $what ("no result file; agent exit=$($r.code); "+($r.out -replace "\s+"," ").Trim()); return $null }
+    $j=Get-Content $o -Raw | ConvertFrom-Json
+    if($j.status -eq 'blocked'){ Rec $id 'INCONCLUSIVE' $what ("the run was blocked ($($j.blockedBy)) before any change: nothing to judge. $ctxText"); return $j }
+    $v=Verify $o @('--rule','log_override','--expect-status',$expStatus)
+    $ok=($j.status -eq $expStatus -and $r.code -eq $expExit -and $v.code -eq 0)
+    Rec $id $(if($ok){'PASS'}else{'FAIL'}) $what ("expected {0}/exit {1}; got status={2} exit={3}; steps exit codes=[{4}]; measurements=[{5}]; services=[{6}]; server verify code={7} {8}; {9}" -f $expStatus,$expExit,$j.status,$r.code,((@($j.steps)|ForEach-Object{$_.exitCode}) -join ','),(Ver3 $j),((@($j.services)|ForEach-Object{"{0}:{1}->{2}" -f $_.name,$_.originalState,$_.finalState}) -join ','),$v.code,($v.out -replace "\s+"," ").Trim(),$ctxText)
+    return $j
+  }
+  # ---- dns 1: a healthy runner. The names resolved BEFORE the fix, so nothing is proven: inconclusive (no fault observed), with real Resolve-DnsName measurements
+  $pre=@('microsoft.com','cloudflare.com','wikipedia.org') | ForEach-Object { [bool](Resolve-DnsName $_ -DnsOnly -Type A -ErrorAction SilentlyContinue) }
+  Rec 'P3-dns-pre' 'INFO' 'independent resolution before' ("microsoft/cloudflare/wikipedia = $($pre -join '/')")
+  if(@($pre | Where-Object{$_}).Count -ge 2){ $null=Case3 'P3-dns-healthy' 'healthy DNS before: the fix cannot be proven, so inconclusive' 'dns' 'inconclusive' 0 'no fault was observed before' } else { Rec 'P3-dns-healthy' 'INCONCLUSIVE' 'healthy DNS case' 'this runner could not resolve the names to begin with' }
+  # ---- dns 2: DNS deliberately broken (a dead server, 192.0.2.1 = TEST-NET-1) then the fix (ipconfig /flushdns) which exits 0 but cannot repair it: must be FAILED. Restored in finally.
+  $ad=Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway } | Select-Object -First 1
+  if($ad){ $idx=$ad.InterfaceIndex; $old=@((Get-DnsClientServerAddress -InterfaceIndex $idx -AddressFamily IPv4).ServerAddresses)
+    try{ Set-DnsClientServerAddress -InterfaceIndex $idx -ServerAddresses '192.0.2.1'; Clear-DnsClientCache
+      $mid=@('microsoft.com','cloudflare.com','wikipedia.org') | ForEach-Object { [bool](Resolve-DnsName $_ -DnsOnly -Type A -ErrorAction SilentlyContinue) }
+      Rec 'P3-dns-broken-pre' 'INFO' 'independent resolution while the DNS server is dead' ("$($mid -join '/')")
+      $null=Case3 'P3-dns-broken' 'command exits 0 but DNS is still broken: FAILED (exit 1), not completed' 'dns' 'failed' 1 'DNS server set to a dead address during this case only'
+    } finally { if($old.Count -gt 0){ Set-DnsClientServerAddress -InterfaceIndex $idx -ServerAddresses $old } else { Set-DnsClientServerAddress -InterfaceIndex $idx -ResetServerAddresses }; Clear-DnsClientCache
+      Rec 'P3-dns-restored' 'INFO' 'DNS servers restored' ("before=[$($old -join ',')] now=[$((Get-DnsClientServerAddress -InterfaceIndex $idx -AddressFamily IPv4).ServerAddresses -join ',')]") }
+  } else { Rec 'P3-dns-broken' 'INCONCLUSIVE' 'broken DNS case' 'no adapter with an IPv4 default gateway' }
+  # ---- audio: stopped service then the fix => success (final state read = running); disabled service => the fix cannot restart it => failed
+  $au=Get-Service Audiosrv -ErrorAction SilentlyContinue
+  if($au){ $mode0=(Get-CimInstance Win32_Service -Filter "Name='Audiosrv'").StartMode
+    try{ if($mode0 -eq 'Disabled'){ Set-Service Audiosrv -StartupType Manual }; Stop-Service Audiosrv -Force -ErrorAction SilentlyContinue; Rec 'P3-audio-pre' 'INFO' 'before' (Svc 'Audiosrv')
+      $null=Case3 'P3-audio-ok' 'Audiosrv was stopped; after the fix it is read as Running: success' 'audio' 'success' 0 (Svc 'Audiosrv')
+      Set-Service Audiosrv -StartupType Disabled; Stop-Service Audiosrv -Force -ErrorAction SilentlyContinue
+      $null=Case3 'P3-audio-disabled' 'Audiosrv disabled: it cannot be started, the final state is read as stopped: FAILED' 'audio' 'failed' 1 (Svc 'Audiosrv')
+    } finally { Set-Service Audiosrv -StartupType $(if($mode0 -eq 'Auto'){'Automatic'}elseif($mode0 -eq 'Disabled'){'Disabled'}else{'Manual'}) -ErrorAction SilentlyContinue; Rec 'P3-audio-restored' 'INFO' 'start mode restored' (Svc 'Audiosrv') }
+  } else { Rec 'P3-audio' 'INCONCLUSIVE' 'audio cases' 'the Audiosrv service does not exist on this image' }
+  # ---- printer: three spool files and the fix => success (3 -> 0, Spooler Running); one file held open => cannot be removed => partial (3 -> 1)
+  $spool=Join-Path $env:windir 'System32\spool\PRINTERS'
+  1..3 | ForEach-Object { Set-Content (Join-Path $spool "vd-p3-$_.SPL") 'x' -ErrorAction SilentlyContinue }
+  Rec 'P3-printer-pre' 'INFO' 'spool files before' ("{0} files; Spooler {1}" -f @(Get-ChildItem $spool -Force -ErrorAction SilentlyContinue).Count,(Svc 'Spooler'))
+  $null=Case3 'P3-printer-ok' 'spool folder emptied and Spooler read as Running: success' 'printer' 'success' 0 ''
+  1..3 | ForEach-Object { Set-Content (Join-Path $spool "vd-p3-$_.SPL") 'x' -ErrorAction SilentlyContinue }
+  $held=Join-Path $spool 'vd-p3-held.SPL'; $fs=$null; try{ $fs=[IO.File]::Open($held,'Create','ReadWrite','None') }catch{}
+  try{ $null=Case3 'P3-printer-partial' 'one spool file is held open: the others go, the folder is not empty: partial (exit 7)' 'printer' 'partial' 7 "held file open=$([bool]$fs)" } finally { if($fs){$fs.Close()}; Remove-Item (Join-Path $spool 'vd-p3-*.SPL') -Force -ErrorAction SilentlyContinue }
+  # ---- update: services stopped then the fix => success only if both are read as Running afterwards
+  $svcs=@('wuauserv','bits') | ForEach-Object { Get-Service $_ -ErrorAction SilentlyContinue }
+  if(@($svcs).Count -eq 2){ $modes=@{}; foreach($n in 'wuauserv','bits'){ $modes[$n]=(Get-CimInstance Win32_Service -Filter "Name='$n'").StartMode }
+    try{ foreach($n in 'wuauserv','bits'){ if($modes[$n] -eq 'Disabled'){ Set-Service $n -StartupType Manual }; Stop-Service $n -Force -ErrorAction SilentlyContinue }
+      Rec 'P3-update-pre' 'INFO' 'before' ((Svc 'wuauserv')+' ; '+(Svc 'bits'))
+      $null=Case3 'P3-update-ok' 'wuauserv and bits stopped, then read as Running after the fix: success' 'update' 'success' 0 ((Svc 'wuauserv')+' ; '+(Svc 'bits'))
+    } finally { foreach($n in 'wuauserv','bits'){ Set-Service $n -StartupType $(if($modes[$n] -eq 'Auto'){'Automatic'}elseif($modes[$n] -eq 'Disabled'){'Disabled'}else{'Manual'}) -ErrorAction SilentlyContinue } }
+  } else { Rec 'P3-update' 'INCONCLUSIVE' 'update case' 'wuauserv/bits missing on this image' }
+  # ---- explorer: only when a desktop shell exists in this session
+  $ex=@(Get-Process explorer -ErrorAction SilentlyContinue)
+  if($ex.Count -gt 0){ $j=Case3 'P3-explorer' 'explorer restarted: the judgement rests on the READ process list (a new PID in this session)' 'explorer' 'success' 0 "pids before=$($ex.Id -join ',')"; Start-Sleep 3; Rec 'P3-explorer-after' 'INFO' 'independent process list after' ("pids=$((Get-Process explorer -ErrorAction SilentlyContinue).Id -join ',')") }
+  else { Rec 'P3-explorer' 'BLOCKED' 'explorer case' 'this CI session has no explorer.exe (no desktop shell): nothing real to act on' }
+  Rec 'P3-network' 'NOT_TESTED' 'network fix with real execution' 'ipconfig /release + winsock reset would cut the runner from GitHub and needs a reboot; the network measurements (gateway, DNS, web) are exercised read-only inside P3-dns-* and by the Agent simulation tests only'
 }
 'network' {
   $o=Join-Path $OutDir 'network-no.json'; $b=(Get-NetIPConfiguration | ForEach-Object { "{0}:{1}" -f $_.InterfaceAlias,($_.IPv4Address.IPAddress -join ',') }) -join ';'

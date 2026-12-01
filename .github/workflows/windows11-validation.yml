@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
   push:
     branches: [ci/windows-first-run]
-    paths: ["agent/endpoint/tests/win11/**", ".github/workflows/windows11-validation.yml", "lib/integrity/**", "tools/**"]
+    paths: ["agent/endpoint/**", "lib/fix/result-v4.mjs", ".github/workflows/windows11-validation.yml", "lib/integrity/**", "tools/**"]
 permissions:
   contents: read
 jobs:
@@ -54,6 +54,10 @@ jobs:
         shell: powershell
         continue-on-error: true
         run: .\agent\endpoint\tests\win11\Run-Win11Validation.ps1 -Only network -OutDir "$env:RUNNER_TEMP\w11"
+      - name: 8 Phase 3 verification engine (real measurements; dead DNS, stopped/disabled services, locked spool file)
+        shell: powershell
+        continue-on-error: true
+        run: .\agent\endpoint\tests\win11\Run-Win11Validation.ps1 -Only phase3 -OutDir "$env:RUNNER_TEMP\w11"
   sfc:
     if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[sfc]') }}
     runs-on: windows-11-arm

@@ -30,7 +30,19 @@ $global:VDT=@{ admin=[bool]$sc.admin; answer=[string]$sc.answer; svc=$svc; point
  tempCount=$(if($null -ne $sc.tempBefore){[int]$sc.tempBefore}else{0}) }
 # Phase 2: the slow fix measures first-level items in %TEMP% (read-only). The simulated folder holds tempBefore items; Remove-Item leaves tempAfter of them. tempUnmeasurable = the listing fails.
 $env:TEMP=$(if($sc.tempUnmeasurable){''}else{$OutDir})
-function global:T($what){[void]$global:VDT.trace.Add($what)}
+# Phase 3: simulated measurable state. Every measurement has a "before" and an "after" value; the phase flips to "after" the first time a step-type command runs (the Agent measures BEFORE the steps and AFTER them).
+$env:windir=(Join-Path $OutDir 'Windows')   # a plain path: Join-Path on Linux has no C: drive
+$global:VDT.phase=0; $global:VDT.pid=1000; $global:VDT.sid=[System.Diagnostics.Process]::GetCurrentProcess().SessionId
+function global:Pair($name,$d0,$d1){ $v=$global:VDT.sc.$name; if($null -ne $v){ return $v[$global:VDT.phase] }; if($global:VDT.phase -eq 0){$d0}else{$d1} }
+function global:T($what){[void]$global:VDT.trace.Add($what); if($what -match '^(ipconfig|netsh|sfc|dism|Stop-Service|Start-Service|Restart-Service|Remove-Item|Stop-Process)'){$global:VDT.phase=1}}
+function global:Get-Command{param($Name,$ErrorAction) if($Name -eq 'Resolve-DnsName' -and $global:VDT.sc.dnsUnmeasurable){return $null}; Microsoft.PowerShell.Core\Get-Command @PSBoundParameters}
+function global:Resolve-DnsName{[CmdletBinding()]param($Name,$Type,[switch]$DnsOnly) if($global:VDT.sc.interruptAtMeasure -and $global:VDT.phase -eq 1){throw (New-Object System.Management.Automation.PipelineStoppedException)}; $i=[array]::IndexOf(@('microsoft.com','cloudflare.com','wikipedia.org'),[string]$Name); if($i -ge 0 -and $i -lt [int](Pair 'dns' 0 3)){ return (New-Object PSObject -Property @{Name=$Name;Type='A'}) }; throw "DNS name does not exist: $Name"}
+function global:Get-NetRoute{[CmdletBinding()]param($DestinationPrefix) if($global:VDT.sc.gwUnmeasurable){throw 'no network stack'}; if((Pair 'gw' 'answers' 'answers') -eq 'none'){return @()}; New-Object PSObject -Property @{NextHop='192.168.1.1';RouteMetric=25}}
+function global:Test-Connection{[CmdletBinding()]param($ComputerName,$Count,[switch]$Quiet) return ((Pair 'gw' 'answers' 'answers') -eq 'answers' -and -not $global:VDT.sc.icmpBlocked)}
+function global:Get-NetNeighbor{[CmdletBinding()]param($IPAddress) if((Pair 'gw' 'answers' 'answers') -eq 'answers' -and $global:VDT.sc.icmpBlocked){return (New-Object PSObject -Property @{State='Reachable'})}; throw 'no neighbour entry'}
+function global:Invoke-WebRequest{[CmdletBinding()]param($Uri,[switch]$UseBasicParsing,$TimeoutSec) $w=[int](Pair 'web' 0 2)
+ if($Uri -like 'http://*'){ if($global:VDT.sc.webCaptive){return (New-Object PSObject -Property @{StatusCode=200;Content='<html>Please sign in to the hotspot</html>'})}; if($w -ge 1){return (New-Object PSObject -Property @{StatusCode=200;Content="Microsoft Connect Test`n"})}; throw 'timeout' }
+ if($w -ge $(if($global:VDT.sc.webCaptive){1}else{2})){return (New-Object PSObject -Property @{StatusCode=200;Content='fl=1'})}; throw 'timeout'}
 function global:Read-Host{param($Prompt) T 'prompt'; return $global:VDT.answer}
 function global:Set-Clipboard{param($Value) T 'clipboard'}
 function global:Start-Sleep{param($Milliseconds,$Seconds)}
@@ -46,17 +58,17 @@ function global:Get-Service{[CmdletBinding()]param($Name) $s=$global:VDT.svc[$Na
 function global:Stop-Service{[CmdletBinding()]param($Name,[switch]$Force) T "Stop-Service $Name"; $global:VDT.svc[$Name]='Stopped'}
 function global:Start-Service{[CmdletBinding()]param($Name) T "Start-Service $Name"; if($global:VDT.sc.startNoop){return}; if($global:VDT.sc.startFails){Write-Error "Cannot start service $Name"; return}; $global:VDT.svc[$Name]='Running'}
 function global:Restart-Service{[CmdletBinding()]param($Name,[switch]$Force) T "Restart-Service $Name"; if($global:VDT.sc.restartFails){$global:VDT.svc[$Name]='Stopped'; Write-Error "Failed to start service $Name"; return}; $global:VDT.svc[$Name]='Running'}
-function global:Get-ChildItem{[CmdletBinding()]param($LiteralPath,[switch]$Force) T 'Get-ChildItem'; if($global:VDT.sc.tempUnmeasurable){throw 'cannot list the folder'}; $n=[int]$global:VDT.tempCount; for($i=0;$i -lt $n;$i++){New-Object PSObject -Property @{Name="f$i"}}}
+function global:Get-ChildItem{[CmdletBinding()]param($LiteralPath,[switch]$Force) T 'Get-ChildItem'; if([string]$LiteralPath -like '*spool*'){ if($global:VDT.sc.spoolUnmeasurable){throw 'cannot list the spool folder'}; $n=[int](Pair 'spool' 3 0); for($i=0;$i -lt $n;$i++){New-Object PSObject -Property @{Name="j$i"}}; return }; if($global:VDT.sc.tempUnmeasurable){throw 'cannot list the folder'}; $n=[int]$global:VDT.tempCount; for($i=0;$i -lt $n;$i++){New-Object PSObject -Property @{Name="f$i"}}}
 function global:Remove-Item{[CmdletBinding()]param($Path,[switch]$Recurse,[switch]$Force) T 'Remove-Item'; if($null -ne $global:VDT.sc.tempAfter){$global:VDT.tempCount=[int]$global:VDT.sc.tempAfter}
  if($global:VDT.sc.interruptAt -eq 'Remove-Item'){throw (New-Object System.Management.Automation.PipelineStoppedException)}
  if($global:VDT.sc.removeFails){Write-Error 'The process cannot access the file because it is being used by another process.'}}
-function global:Stop-Process{[CmdletBinding()]param($Name,[switch]$Force) T "Stop-Process $Name"; $global:VDT.explorerUp=$false; $global:VDT.explorerPolls=0}
+function global:Stop-Process{[CmdletBinding()]param($Name,[switch]$Force) T "Stop-Process $Name"; if($global:VDT.sc.explorerSurvives){return}; $global:VDT.explorerUp=$false; $global:VDT.explorerPolls=0}
 function global:Get-Process{[CmdletBinding()]param($Name)
- if($global:VDT.explorerUp){return (New-Object PSObject -Property @{Name='explorer'})}
+ if($global:VDT.explorerUp){return (New-Object PSObject -Property @{Name='explorer';Id=$global:VDT.pid;SessionId=$global:VDT.sid})}
  $global:VDT.explorerPolls++
- if($global:VDT.sc.explorerBack -and $global:VDT.explorerPolls -gt $global:VDT.card.explorer.respawnPolls){$global:VDT.explorerUp=$true; return (New-Object PSObject -Property @{Name='explorer'})}
+ if($global:VDT.sc.explorerBack -and $global:VDT.explorerPolls -gt $global:VDT.card.explorer.respawnPolls){$global:VDT.explorerUp=$true; $global:VDT.pid++; return (New-Object PSObject -Property @{Name='explorer';Id=$global:VDT.pid;SessionId=$global:VDT.sid})}
  return $null}
-function global:ipconfig{T "ipconfig $args"; $global:LASTEXITCODE=$global:VDT.exits.ipconfig}
+function global:ipconfig{T "ipconfig $args"; if($global:VDT.sc.interruptAt -eq 'ipconfig'){throw (New-Object System.Management.Automation.PipelineStoppedException)}; $global:LASTEXITCODE=$global:VDT.exits.ipconfig}
 function global:netsh{T "netsh $args"; $global:LASTEXITCODE=$global:VDT.exits.netsh}
 function global:sfc{T "sfc $args"; $global:LASTEXITCODE=$global:VDT.exits.sfc}
 # ---- run the real script ----

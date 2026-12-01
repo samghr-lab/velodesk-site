@@ -43,9 +43,15 @@ test("EA-01 the generated data block of the Agent equals what the server's own m
   assert.deepEqual(Object.keys(GUARDED_SERVICES).sort(), CATALOG.filter((f) => servicesInCommand(f.cmd).length).map((f) => f.id).sort());
 });
 test("EA-02 static properties of the Agent: it uploads nothing, evaluates nothing, never touches the restore-point frequency limit, never auto-confirms, keeps the key non-exportable and does the guard in `finally`", () => {
-  for (const [re, why] of [[/Invoke-WebRequest|Invoke-RestMethod|Net\.WebClient|Start-BitsTransfer|\bcurl\b|\bwget\b|Net\.Sockets/i, "no network"], [/Invoke-Expression|\biex\b/i, "no Invoke-Expression"], [/SystemRestorePointCreationFrequency|SystemRestore\\|vssadmin/i, "restore-point limit untouched"],
+  for (const [re, why] of [[/Invoke-RestMethod|Net\.WebClient|Start-BitsTransfer|\bcurl\b|\bwget\b|Net\.Sockets/i, "no network"], [/Invoke-Expression|\biex\b/i, "no Invoke-Expression"], [/SystemRestorePointCreationFrequency|SystemRestore\\|vssadmin/i, "restore-point limit untouched"],
     [/-AssumeYes|-Force:\$true.*Read-Host|\$Yes\b/i, "no auto-confirm"], [/AllowExport|AllowPlaintext|ExportPolicy\]::Allow/i, "key never exportable"], [/ExportParameters\(\s*\$true/i, "private parameters never exported"], [/DownloadString|DownloadFile|Add-Type/i, "no downloads or compiled code"]])
     assert.ok(!re.test(code), why);
+  { // Phase 3: the only outbound traffic allowed is two read-only GETs of fixed public URLs, inside Get-VdWebCount; nothing is ever sent
+    const calls = code.match(/Invoke-WebRequest[^\n;]*/g) || [];
+    assert.equal(calls.length, 2, "exactly two probes");
+    for (const c of calls) { assert.match(c, /-Uri 'https?:\/\/(www\.msftconnecttest\.com\/connecttest\.txt|www\.cloudflare\.com\/cdn-cgi\/trace)'/, c); assert.doesNotMatch(c, /-Method|-Body|-InFile|-Headers|-OutFile|-Credential|-WebSession/i, c); }
+    const gw = code.indexOf("function Get-VdWebCount"), nx = code.indexOf("\nfunction ", gw + 10); assert.ok(code.lastIndexOf("Invoke-WebRequest") < (nx < 0 ? code.length : nx), "probes live only in Get-VdWebCount");
+  }
   assert.match(code, /ExportPolicy=\[System\.Security\.Cryptography\.CngExportPolicies\]::None/); assert.match(code, /Type YES to run it/); assert.match(code, /finally\{/); assert.match(code, /Checkpoint-Computer/);
   assert.match(code, /if\(\$MyInvocation\.InvocationName -eq '\.'\)\{return\}/, "dot-sourcing runs nothing");
   assert.ok(code.indexOf("New-VdRestorePoint $Mode") < code.indexOf("Invoke-VdStep $st"), "the restore point comes BEFORE the first step");
@@ -70,7 +76,7 @@ test("EA-04 canonical JSON: the Agent's PowerShell output is byte-identical to t
   assert.equal(got.length, vec.length + 1);
 });
 test("EA-05 decisions: exit classes, restore decisions and step tools computed by the Agent equal the server's over the whole grid", (t) => {
-  if (needPwsh(t)) return; runCore(); const d = readJson("decisions.json"); let n = 0; const statuses = new Set();
+  if (needPwsh(t)) return; runCore(); const d = readJson("decisions.json"); let n = 0, n3 = 0; const statuses = new Set(), statuses3 = new Set();
   for (const r of d) {
     if (r.kind === "exit") { assert.equal(r.result, classifyExit(r.tool, r.code).class, JSON.stringify(r)); n++; }
     else if (r.kind === "restore") { const x = restoreDecision(r.fix, r.status, r.rule); assert.equal(r.proceed, x.proceed, JSON.stringify(r)); assert.equal(r.via, x.via || "", JSON.stringify(r)); n++; }
@@ -86,10 +92,14 @@ test("EA-05 decisions: exit classes, restore decisions and step tools computed b
       const a = assessResult4({ schema: SCHEMA_V4, mode: r.mode, status: r.state === "interrupted" ? "interrupted" : "failed", adminRun: true, command: byId[r.mode].cmd, changesApplied: S[r.steps].length > 0, steps: S[r.steps], restorePoint: { status: "created", at: 1 }, services: V[r.services], verification: VF[r.verification], after: [] });
       assert.ok(a.derived, JSON.stringify(a)); assert.equal(r.result, a.derived, JSON.stringify(r)); n++; statuses.add(r.result);
     }
+    else if (r.kind === "status3") { // Phase 3: Agent mirror vs the SERVER over every measured mode; the inputs travel inside the record
+      const a = assessResult4({ schema: SCHEMA_V4, mode: r.mode, status: r.state === "interrupted" ? "interrupted" : "failed", adminRun: true, command: byId[r.mode].cmd, changesApplied: (r.inSteps || []).length > 0, steps: r.inSteps || [], restorePoint: { status: "created", at: 1 }, services: r.inServices || [], verification: r.inVerification || [], after: [] });
+      assert.ok(a.derived, JSON.stringify([a, r])); assert.equal(r.result, a.derived, JSON.stringify(r)); n3++; statuses3.add(r.result);
+    }
     else if (r.kind === "procexit") { assert.equal(r.result, { completed: 0, error: 1, cancelled: 2, needs_admin: 3, blocked_restore_point: 4, needs_reboot: 5, interrupted: 6 }[r.outcome] ?? 1, JSON.stringify(r)); n++; }
     else if (r.kind === "tool") { assert.equal(r.result, toolOfStep(r.step) || "", r.step); n++; }
   }
-  assert.ok(n === 56 + 90 + 15 + 60 + 8 + 210, "grid size " + n); for (const w of ["success", "partial", "failed", "inconclusive", "interrupted"]) assert.ok(statuses.has(w), "non-vacuity: the grid reaches " + w); assert.ok(d.some((r) => r.kind === "restore" && r.proceed), "non-vacuity"); assert.ok(d.some((r) => r.kind === "exit" && r.result === "needs_reboot"));
+  assert.ok(n === 56 + 90 + 15 + 60 + 8 + 210, "grid size " + n); assert.ok(n3 > 1500, "phase 3 grid size " + n3); for (const w of ["success", "partial", "failed", "inconclusive", "interrupted"]) assert.ok(statuses3.has(w), "phase 3 non-vacuity: " + w); for (const w of ["success", "partial", "failed", "inconclusive", "interrupted"]) assert.ok(statuses.has(w), "non-vacuity: the grid reaches " + w); assert.ok(d.some((r) => r.kind === "restore" && r.proceed), "non-vacuity"); assert.ok(d.some((r) => r.kind === "exit" && r.result === "needs_reboot"));
 });
 test("EA-06 signatures: results signed by the Agent's own functions verify with the server's verifier (P1363, canonical), the public key PEM is accepted, and the contract assessment agrees", async (t) => {
   if (needPwsh(t)) return; runCore();
