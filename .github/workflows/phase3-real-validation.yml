@@ -3,6 +3,9 @@
 name: phase3-real-validation
 on:
   workflow_dispatch:
+  push:   # a workflow that is not on the default branch cannot be dispatched, so it runs when its own file changes on the validation branch
+    branches: [ci/windows-first-run]
+    paths: [".github/workflows/phase3-real-validation.yml"]
 permissions:
   contents: read
 jobs:
