@@ -1,4 +1,4 @@
-# (run 2: console Ctrl+C case, diagnostics, derive fix)
+# (run 3: interruption sweep with a fast-failing DNS)
 # Phase 3 real-Windows validation (TEST ONLY, manual). windows-2025 = Windows Server 2025 x64 on a disposable GitHub-hosted runner.
 # It is NOT Windows 11 and NOT a VM with an owner-controlled snapshot. No deployment, no secrets, read-only token.
 name: phase3-real-validation

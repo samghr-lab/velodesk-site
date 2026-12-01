@@ -286,8 +286,9 @@ switch($Only){
     $claims=($j.status -in 'success','partial'); $ok=(-not $claims) -and ($j.status -ne 'interrupted' -or $nv -eq 0) -and $v.code -eq 0
     Rec $id $(if($ok){'PASS'}else{'FAIL'}) $what ("status=$($j.status); measurements=$nv; steps=$(@($j.steps).Count); server verify code=$($v.code) $(($v.out -replace "\s+"," ").Trim()); $extra") }
   try{
-    Set-DnsClientServerAddress -InterfaceIndex $idx -ServerAddresses '192.0.2.1'; Clear-DnsClientCache
-    foreach($t in 1,3,6,10,15,22,30){
+    # fast-failing DNS (nothing listens on 127.0.0.1:53): every name fails within a moment, so the stop offsets below sweep across baseline measurement, fix step, and after-measurement
+    Set-DnsClientServerAddress -InterfaceIndex $idx -ServerAddresses '127.0.0.1'; Clear-DnsClientCache
+    foreach($t in 0.5,1,1.5,2,2.5,3,3.5,4,5,6,8,11){
       $o=Join-Path $OutDir "int-stop-$t.json"; Remove-Item $o -ErrorAction SilentlyContinue
       $rs=[runspacefactory]::CreateRunspace(); $rs.Open(); $p=[powershell]::Create(); $p.Runspace=$rs
       $null=$p.AddScript("function Read-Host{'YES'}; & '$agent' -Mode dns -RestoreRule log_override -KeyName '$tag' -RunId '$runId' -Nonce '$nonce' -DeviceId '$dev' -OutFile '$o'")
@@ -304,7 +305,7 @@ switch($Only){
 [System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern bool SetConsoleCtrlHandler(System.IntPtr h, bool add);
 [System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern bool GenerateConsoleCtrlEvent(uint ev, uint grp);
 '@ -ErrorAction SilentlyContinue
-    foreach($t in 3,10,20){
+    foreach($t in 2.5,3.5,4.5,5.5,7,9,12){
       $o=Join-Path $OutDir "int-ctrlc-$t.json"; Remove-Item $o -ErrorAction SilentlyContinue; $lg=Join-Path $OutDir "int-ctrlc-$t.log"
       $cmd="function Read-Host{'YES'}; & '$agent' -Mode dns -RestoreRule log_override -KeyName '$tag' -RunId '$runId' -Nonce '$nonce' -DeviceId '$dev' -OutFile '$o' *> '$lg'"
       $pr=Start-Process -FilePath $ps -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-Command',$cmd) -PassThru -WindowStyle Hidden
@@ -313,12 +314,22 @@ switch($Only){
       $tail=@(Get-Content $lg -ErrorAction SilentlyContinue | Select-Object -Last 3) -join ' | '
       Judge-Int "P3INT-ctrlc-$t" ("console Ctrl+C after ${t}s (the process " + $(if($was){'had already exited'}else{'was running'}) + ')') $o "ctrl: $sent; exit=$($pr.ExitCode); agent output tail=[$tail]"
     }
-    foreach($t in 4,12){
+    foreach($t in 2.5,4,6,9){
       $o=Join-Path $OutDir "int-kill-$t.json"; Remove-Item $o -ErrorAction SilentlyContinue
       $pa=@('-NoProfile','-ExecutionPolicy','Bypass','-File',$agent,'-Mode','dns','-RestoreRule','log_override','-KeyName',$tag,'-RunId',$runId,'-Nonce',$nonce,'-DeviceId',$dev,'-OutFile',$o)
       $psi=New-Object Diagnostics.ProcessStartInfo $ps; $psi.Arguments=($pa | ForEach-Object { '"'+$_+'"' }) -join ' '; $psi.RedirectStandardInput=$true; $psi.UseShellExecute=$false; $psi.CreateNoWindow=$true
       $pr=[Diagnostics.Process]::Start($psi); $pr.StandardInput.WriteLine('YES'); $pr.StandardInput.Close(); $null=$pr.WaitForExit($t*1000); $was=$pr.HasExited; if(-not $was){ Stop-Process -Id $pr.Id -Force }
       Start-Sleep 1; Judge-Int "P3INT-kill-$t" ("TerminateProcess after ${t}s (the process " + $(if($was){'had already exited'}else{'was running'}) + ')') $o ''
+    }
+    # slow pass: a dead DNS server (192.0.2.1) makes every measurement take tens of seconds, so these stops land in the fix step / the after-measurement
+    Set-DnsClientServerAddress -InterfaceIndex $idx -ServerAddresses '192.0.2.1'; Clear-DnsClientCache
+    foreach($t in 45,60,80){
+      $o=Join-Path $OutDir "int-slow-$t.json"; Remove-Item $o -ErrorAction SilentlyContinue
+      $rs=[runspacefactory]::CreateRunspace(); $rs.Open(); $p=[powershell]::Create(); $p.Runspace=$rs
+      $null=$p.AddScript("function Read-Host{'YES'}; & '$agent' -Mode dns -RestoreRule log_override -KeyName '$tag' -RunId '$runId' -Nonce '$nonce' -DeviceId '$dev' -OutFile '$o'")
+      $h=$p.BeginInvoke(); $sw=[Diagnostics.Stopwatch]::StartNew(); while($sw.Elapsed.TotalSeconds -lt $t -and -not $h.IsCompleted){ Start-Sleep -Milliseconds 100 }
+      $done=$h.IsCompleted; if(-not $done){ try{ $stop=$p.BeginStop($null,$null); $null=$stop.AsyncWaitHandle.WaitOne(120000) }catch{} }; $p.Dispose(); $rs.Dispose()
+      Judge-Int "P3INT-slow-$t" ("PowerShell.Stop() after ${t}s with a dead DNS server (the run " + $(if($done){'had finished'}else{'was cut'}) + ')') $o "elapsed=$([int]$sw.Elapsed.TotalSeconds)s"
     }
   } finally { if($old.Count -gt 0){ Set-DnsClientServerAddress -InterfaceIndex $idx -ServerAddresses $old } else { Set-DnsClientServerAddress -InterfaceIndex $idx -ResetServerAddresses }; Clear-DnsClientCache
     Rec 'P3INT-restored' 'INFO' 'DNS servers restored' ("before=[$($old -join ',')] now=[$((Get-DnsClientServerAddress -InterfaceIndex $idx -AddressFamily IPv4).ServerAddresses -join ',')]") }
