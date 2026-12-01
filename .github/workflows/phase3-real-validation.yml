@@ -1,0 +1,53 @@
+# Phase 3 real-Windows validation (TEST ONLY, manual). windows-2025 = Windows Server 2025 x64 on a disposable GitHub-hosted runner.
+# It is NOT Windows 11 and NOT a VM with an owner-controlled snapshot. No deployment, no secrets, read-only token.
+name: phase3-real-validation
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  interruption-and-proxy:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: package.json
+      - name: environment facts
+        shell: powershell
+        continue-on-error: true
+        run: .\agent\endpoint\tests\win11\Run-Win11Validation.ps1 -Only env -OutDir "$env:RUNNER_TEMP\p3"
+      - name: Phase 3 verification engine on real Windows
+        shell: powershell
+        continue-on-error: true
+        run: .\agent\endpoint\tests\win11\Run-Win11Validation.ps1 -Only phase3 -OutDir "$env:RUNNER_TEMP\p3"
+      - name: interruption during the fix and during the verification
+        shell: powershell
+        continue-on-error: true
+        run: .\agent\endpoint\tests\win11\Run-Win11Validation.ps1 -Only p3int -OutDir "$env:RUNNER_TEMP\p3"
+      - name: proxy-controlled environment (real WinINET proxy, real Agent probe code)
+        shell: powershell
+        continue-on-error: true
+        run: .\agent\endpoint\tests\win11\Run-Win11Validation.ps1 -Only p3proxy -OutDir "$env:RUNNER_TEMP\p3"
+  network-repair:
+    # separate job: the repair can cut the runner from GitHub; the other results must not depend on it
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: package.json
+      - name: real network repair through the Agent
+        shell: powershell
+        continue-on-error: true
+        run: .\agent\endpoint\tests\win11\Run-Win11Validation.ps1 -Only p3net -OutDir "$env:RUNNER_TEMP\p3"

@@ -1,7 +1,7 @@
 <# Windows 11 validation harness (TEST ONLY, isolated from production code). It never edits the Agent, the fixes, the trees or /demo.
    It runs on a GitHub-hosted Windows 11 runner (a CI runner, NOT a VM owned by the owner, NO snapshot). Every result is printed as: [CLASS] id :: what :: detail
    Classes: PASS / FAIL / BLOCKED / NOT_TESTED / INCONCLUSIVE / INFO.  Run in Windows PowerShell 5.1 as Administrator.
-   Sections (-Only): env, sysprot, acl, core, fixes, sec, sfc, network, phase3 #>
+   Sections (-Only): env, sysprot, acl, core, fixes, sec, sfc, network, phase3, p3int, p3proxy, p3net #>
 param([Parameter(Mandatory)][string]$Only,[Parameter(Mandatory)][string]$OutDir)
 $ErrorActionPreference='Continue'
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
@@ -270,6 +270,107 @@ switch($Only){
   if($ex.Count -gt 0){ $j=Case3 'P3-explorer' 'explorer restarted: the judgement rests on the READ process list (a new PID in this session)' 'explorer' 'success' 0 "pids before=$($ex.Id -join ',')"; Start-Sleep 3; Rec 'P3-explorer-after' 'INFO' 'independent process list after' ("pids=$((Get-Process explorer -ErrorAction SilentlyContinue).Id -join ',')") }
   else { Rec 'P3-explorer' 'BLOCKED' 'explorer case' 'this CI session has no explorer.exe (no desktop shell): nothing real to act on' }
   Rec 'P3-network' 'NOT_TESTED' 'network fix with real execution' 'ipconfig /release + winsock reset would cut the runner from GitHub and needs a reboot; the network measurements (gateway, DNS, web) are exercised read-only inside P3-dns-* and by the Agent simulation tests only'
+}
+'p3int' {
+  # Interruption DURING the fix and DURING the verification, on real Windows. Verification is slowed down on purpose (a dead DNS server makes every name take seconds), then the Agent is stopped at different moments.
+  # (a) PipelineStoppedException: the same exception Ctrl+C raises, delivered with PowerShell.Stop() on a runspace running the real Agent (Read-Host is shadowed by a function so the run needs no console).
+  # (b) TerminateProcess (Stop-Process -Force): no finally block can run at all.
+  $null=Ensure-Enroll
+  $ad=Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway } | Select-Object -First 1
+  if(-not $ad){ Rec 'P3INT' 'INCONCLUSIVE' 'interruption cases' 'no adapter with a default gateway'; return }
+  $idx=$ad.InterfaceIndex; $old=@((Get-DnsClientServerAddress -InterfaceIndex $idx -AddressFamily IPv4).ServerAddresses)
+  function Judge-Int($id,$what,$out,$extra){
+    if(-not (Test-Path $out)){ Rec $id 'PASS' $what ("no result file was written (nothing is claimed). $extra"); return }
+    $j=Get-Content $out -Raw | ConvertFrom-Json; $nv=@($j.verification).Count
+    $v=Verify $out @('--rule','log_override')
+    $claims=($j.status -in 'success','partial'); $ok=(-not $claims) -and ($j.status -ne 'interrupted' -or $nv -eq 0) -and $v.code -eq 0
+    Rec $id $(if($ok){'PASS'}else{'FAIL'}) $what ("status=$($j.status); measurements=$nv; steps=$(@($j.steps).Count); server verify code=$($v.code) $(($v.out -replace "\s+"," ").Trim()); $extra") }
+  try{
+    Set-DnsClientServerAddress -InterfaceIndex $idx -ServerAddresses '192.0.2.1'; Clear-DnsClientCache
+    foreach($t in 1,3,6,10,15,22,30){
+      $o=Join-Path $OutDir "int-stop-$t.json"; Remove-Item $o -ErrorAction SilentlyContinue
+      $rs=[runspacefactory]::CreateRunspace(); $rs.Open(); $p=[powershell]::Create(); $p.Runspace=$rs
+      $null=$p.AddScript("function Read-Host{'YES'}; & '$agent' -Mode dns -RestoreRule log_override -KeyName '$tag' -RunId '$runId' -Nonce '$nonce' -DeviceId '$dev' -OutFile '$o'")
+      $h=$p.BeginInvoke(); $sw=[Diagnostics.Stopwatch]::StartNew(); while($sw.Elapsed.TotalSeconds -lt $t -and -not $h.IsCompleted){ Start-Sleep -Milliseconds 100 }
+      $done=$h.IsCompleted; if(-not $done){ try{ $stop=$p.BeginStop($null,$null); $null=$stop.AsyncWaitHandle.WaitOne(90000) }catch{} }
+      $p.Dispose(); $rs.Dispose()
+      Judge-Int "P3INT-stop-$t" ("PowerShell.Stop() after ${t}s (the run had " + $(if($done){'already finished'}else{'not finished'}) + ')') $o "elapsed=$([int]$sw.Elapsed.TotalSeconds)s"
+    }
+    foreach($t in 4,12){
+      $o=Join-Path $OutDir "int-kill-$t.json"; Remove-Item $o -ErrorAction SilentlyContinue
+      $pa=@('-NoProfile','-ExecutionPolicy','Bypass','-File',$agent,'-Mode','dns','-RestoreRule','log_override','-KeyName',$tag,'-RunId',$runId,'-Nonce',$nonce,'-DeviceId',$dev,'-OutFile',$o)
+      $psi=New-Object Diagnostics.ProcessStartInfo $ps; $psi.Arguments=($pa | ForEach-Object { '"'+$_+'"' }) -join ' '; $psi.RedirectStandardInput=$true; $psi.UseShellExecute=$false; $psi.CreateNoWindow=$true
+      $pr=[Diagnostics.Process]::Start($psi); $pr.StandardInput.WriteLine('YES'); $pr.StandardInput.Close(); $null=$pr.WaitForExit($t*1000); $was=$pr.HasExited; if(-not $was){ Stop-Process -Id $pr.Id -Force }
+      Start-Sleep 1; Judge-Int "P3INT-kill-$t" ("TerminateProcess after ${t}s (the process " + $(if($was){'had already exited'}else{'was running'}) + ')') $o ''
+    }
+  } finally { if($old.Count -gt 0){ Set-DnsClientServerAddress -InterfaceIndex $idx -ServerAddresses $old } else { Set-DnsClientServerAddress -InterfaceIndex $idx -ResetServerAddresses }; Clear-DnsClientCache
+    Rec 'P3INT-restored' 'INFO' 'DNS servers restored' ("before=[$($old -join ',')] now=[$((Get-DnsClientServerAddress -InterfaceIndex $idx -AddressFamily IPv4).ServerAddresses -join ',')]") }
+  # (c) interruption during the FIX itself with a service involved: the Spooler must come back (service guard), whatever the stop point
+  $spool=Join-Path $env:windir 'System32\spool\PRINTERS'
+  foreach($t in 1,2,4){
+    1..3 | ForEach-Object { Set-Content (Join-Path $spool "vd-int-$_.SPL") 'x' -ErrorAction SilentlyContinue }
+    $o=Join-Path $OutDir "int-printer-$t.json"; Remove-Item $o -ErrorAction SilentlyContinue
+    $rs=[runspacefactory]::CreateRunspace(); $rs.Open(); $p=[powershell]::Create(); $p.Runspace=$rs
+    $null=$p.AddScript("function Read-Host{'YES'}; & '$agent' -Mode printer -RestoreRule log_override -KeyName '$tag' -RunId '$runId' -Nonce '$nonce' -DeviceId '$dev' -OutFile '$o'")
+    $h=$p.BeginInvoke(); $sw=[Diagnostics.Stopwatch]::StartNew(); while($sw.Elapsed.TotalSeconds -lt $t -and -not $h.IsCompleted){ Start-Sleep -Milliseconds 50 }
+    $done=$h.IsCompleted; if(-not $done){ try{ $stop=$p.BeginStop($null,$null); $null=$stop.AsyncWaitHandle.WaitOne(60000) }catch{} }; $p.Dispose(); $rs.Dispose(); Start-Sleep 2
+    $svc=Svc 'Spooler'; $okS=($svc -match 'Running')
+    $j=$null; if(Test-Path $o){ $j=Get-Content $o -Raw | ConvertFrom-Json }
+    $claim=$(if($j){$j.status}else{'(no file)'})
+    Rec "P3INT-printer-$t" $(if($okS -and (($claim -notin 'success','partial') -or $done)){'PASS'}else{'FAIL'}) "printer fix stopped after ${t}s (run $(if($done){'had finished'}else{'was cut'})): Spooler must be Running afterwards and a cut run must not claim success" ("spooler=$svc; result=$claim; measurements=$(if($j){@($j.verification).Count}else{'-'})")
+    Remove-Item (Join-Path $spool 'vd-int-*.SPL') -Force -ErrorAction SilentlyContinue
+  }
+}
+'p3proxy' {
+  # The Agent's REAL probe functions (extracted from the Agent file by AST, not re-implemented) run in a fresh Windows PowerShell 5.1 process under three real proxy setups (WinINET per-user proxy), then the SERVER derives the status for those measurements.
+  $null=Ensure-Enroll
+  $tx=[IO.File]::ReadAllText($agent); $t=$null;$e=$null; $ast=[Management.Automation.Language.Parser]::ParseFile($agent,[ref]$t,[ref]$e)
+  $allFn=@($ast.FindAll({param($x) $x -is [Management.Automation.Language.FunctionDefinitionAst]},$true)); $fn=@('Get-VdDnsCount','Get-VdGateway','Get-VdWebCount') | ForEach-Object { $n=$_; ($allFn | Where-Object { $_.Name -eq $n } | Select-Object -First 1).Extent.Text }
+  $dnsLine=($tx -split "`n" | Where-Object { $_ -match '^\$DnsNames=' } | Select-Object -First 1)
+  $probe=Join-Path $OutDir 'probe.ps1'; Set-Content $probe -Value ($dnsLine + "`n" + ($fn -join "`n") + "`n" + '$r=@{dns=(Get-VdDnsCount);gw=(Get-VdGateway);web=(Get-VdWebCount)}; $r | ConvertTo-Json -Compress') -Encoding UTF8
+  $reg='HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
+  $keep=@{}; foreach($n in 'ProxyEnable','ProxyServer','ProxyOverride','AutoConfigURL'){ $keep[$n]=(Get-ItemProperty $reg -Name $n -ErrorAction SilentlyContinue).$n }
+  $sim=Join-Path $PSScriptRoot 'proxy-sim.mjs'
+  function Probe([string]$label,[string]$mode,[int]$port){
+    $pp=$null
+    try{
+      if($mode){ $pp=Start-Process node -ArgumentList @($sim,$mode,"$port") -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $OutDir "proxy-$label.log"); Start-Sleep 2
+        Set-ItemProperty $reg -Name ProxyEnable -Value 1 -Type DWord; Set-ItemProperty $reg -Name ProxyServer -Value "127.0.0.1:$port"; Remove-ItemProperty $reg -Name AutoConfigURL -ErrorAction SilentlyContinue }
+      $raw=(& powershell -NoProfile -ExecutionPolicy Bypass -File $probe 2>&1 | Out-String).Trim(); $m=$null; try{ $m=$raw | ConvertFrom-Json }catch{}
+      if(-not $m){ Rec "P3PROXY-$label" 'FAIL' 'probe did not return measurements' $raw; return $null }
+      return $m
+    } finally { if($pp){ Stop-Process -Id $pp.Id -Force -ErrorAction SilentlyContinue } }
+  }
+  try{
+    # fault observed BEFORE (as an Agent would see it on a machine whose web does not work): dns 0, web 0
+    $b='{"dns":0,"gw":"answers","web":0}'
+    $m=Probe 'direct' $null 0
+    if($m){ $d=(& node (Join-Path $PSScriptRoot 'derive-network.mjs') ("{""before"":$b,""after"":"+($m | ConvertTo-Json -Compress)+"}") | Out-String).Trim(); Rec 'P3PROXY-direct' $(if($m.web -ge 1){'PASS'}else{'INCONCLUSIVE'}) 'no proxy: the web probes reach the Internet' ("measured=$($m | ConvertTo-Json -Compress); server derives $d") }
+    $m=Probe 'forward' 'forward' 18081
+    if($m){ $d=(& node (Join-Path $PSScriptRoot 'derive-network.mjs') ("{""before"":$b,""after"":"+($m | ConvertTo-Json -Compress)+"}") | Out-String).Trim(); Rec 'P3PROXY-forward' $(if($m.web -ge 1){'PASS'}else{'FAIL'}) 'a WORKING proxy (system proxy setting): the probes honour it and the web counts' ("measured=$($m | ConvertTo-Json -Compress); proxy log lines=$(@(Get-Content (Join-Path $OutDir 'proxy-forward.log') -ErrorAction SilentlyContinue).Count); server derives $d") }
+    $m=Probe 'captive' 'captive' 18082
+    if($m){ $d=(& node (Join-Path $PSScriptRoot 'derive-network.mjs') ("{""before"":$b,""after"":"+($m | ConvertTo-Json -Compress)+"}") | Out-String).Trim(); Rec 'P3PROXY-captive' $(if($m.web -le 1){'PASS'}else{'FAIL'}) 'a proxy that answers plain HTTP with a login page: that page must NOT count (web <= 1, HTTPS tunnelled)' ("measured=$($m | ConvertTo-Json -Compress); server derives $d") }
+    $m=Probe 'block' 'block' 18083
+    if($m){ $d=(& node (Join-Path $PSScriptRoot 'derive-network.mjs') ("{""before"":$b,""after"":"+($m | ConvertTo-Json -Compress)+"}") | Out-String).Trim()
+      Rec 'P3PROXY-block' $(if($m.web -eq 0){'INFO'}else{'FAIL'}) 'a proxy that refuses everything (policy block): web=0. KNOWN RISK: the network repair cannot be proven here; see the derived status' ("measured=$($m | ConvertTo-Json -Compress); server derives $d (the Internet may be fine for the user's apps through an allow-listed route; this check cannot know)") }
+  } finally { foreach($n in $keep.Keys){ if($null -ne $keep[$n]){ Set-ItemProperty $reg -Name $n -Value $keep[$n] -ErrorAction SilentlyContinue } else { Remove-ItemProperty $reg -Name $n -ErrorAction SilentlyContinue } }
+    Rec 'P3PROXY-restored' 'INFO' 'proxy settings restored' ("ProxyEnable=$((Get-ItemProperty $reg -Name ProxyEnable -ErrorAction SilentlyContinue).ProxyEnable) ProxyServer=$((Get-ItemProperty $reg -Name ProxyServer -ErrorAction SilentlyContinue).ProxyServer)") }
+}
+'p3net' {
+  # The REAL network repair through the Agent (ipconfig /release, /renew, /flushdns, netsh winsock reset). A CI runner is disposable but it is NOT a snapshot owned by the owner and the repair can cut the job from GitHub.
+  # Everything that can be known is printed BEFORE the repair starts and again as soon as it ends, so a lost runner still leaves evidence in the log.
+  $null=Ensure-Enroll
+  Rec 'P3NET-pre' 'INFO' 'network state before' ((Get-NetIPConfiguration | ForEach-Object { "{0} ip={1} gw={2} dns={3}" -f $_.InterfaceAlias,($_.IPv4Address.IPAddress -join ','),($_.IPv4DefaultGateway.NextHop -join ','),($_.DNSServer.ServerAddresses -join ',') }) -join ' ; ')
+  Rec 'P3NET-start' 'INFO' 'starting the real network repair at' ((Get-Date).ToUniversalTime().ToString('o'))
+  $o=Join-Path $OutDir 'net-real.json'; $r=Run-Agent 'network' 'YES' 'log_override' $o
+  Rec 'P3NET-end' 'INFO' 'the Agent returned at' ((Get-Date).ToUniversalTime().ToString('o')+" exit="+$r.code)
+  Write-Host "AGENT-CONSOLE-BEGIN"; Write-Host $r.out; Write-Host "AGENT-CONSOLE-END"
+  if(Test-Path $o){ Write-Host "RESULT-JSON $(Get-Content $o -Raw)"; $j=Get-Content $o -Raw | ConvertFrom-Json
+    $v=Verify $o @('--rule','log_override')
+    Rec 'P3NET-result' 'INFO' 'real network repair: signed result and the server verdict' ("agent exit={0}; status={1}; steps exit codes=[{2}]; measurements=[{3}]; server verify code={4} {5}" -f $r.code,$j.status,((@($j.steps)|ForEach-Object{"$($_.tool):$($_.exitCode)"}) -join ','),((@($j.verification)|ForEach-Object{"{0}:{1}->{2}" -f $_.check,$_.before,$_.after}) -join ', '),$v.code,($v.out -replace "\s+"," ").Trim()) }
+  else { Rec 'P3NET-result' 'FAIL' 'real network repair' "no result file; agent exit=$($r.code)" }
+  Rec 'P3NET-post' 'INFO' 'network state after' ((Get-NetIPConfiguration | ForEach-Object { "{0} ip={1} gw={2} dns={3}" -f $_.InterfaceAlias,($_.IPv4Address.IPAddress -join ','),($_.IPv4DefaultGateway.NextHop -join ','),($_.DNSServer.ServerAddresses -join ',') }) -join ' ; ')
+  Rec 'P3NET-reboot' 'INFO' 'winsock reset needs a reboot to take full effect' 'the runner is NOT rebooted by this test; the Agent status must therefore be inconclusive (reboot_required) at best, never success'
 }
 'network' {
   $o=Join-Path $OutDir 'network-no.json'; $b=(Get-NetIPConfiguration | ForEach-Object { "{0}:{1}" -f $_.InterfaceAlias,($_.IPv4Address.IPAddress -join ',') }) -join ';'

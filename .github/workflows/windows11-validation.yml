@@ -58,6 +58,14 @@ jobs:
         shell: powershell
         continue-on-error: true
         run: .\agent\endpoint\tests\win11\Run-Win11Validation.ps1 -Only phase3 -OutDir "$env:RUNNER_TEMP\w11"
+      - name: 9 Phase 3 interruption (during fix and verification)
+        shell: powershell
+        continue-on-error: true
+        run: .\agent\endpoint\tests\win11\Run-Win11Validation.ps1 -Only p3int -OutDir "$env:RUNNER_TEMP\w11"
+      - name: 10 Phase 3 proxy-controlled environment
+        shell: powershell
+        continue-on-error: true
+        run: .\agent\endpoint\tests\win11\Run-Win11Validation.ps1 -Only p3proxy -OutDir "$env:RUNNER_TEMP\w11"
   sfc:
     if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[sfc]') }}
     runs-on: windows-11-arm
