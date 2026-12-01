@@ -2,7 +2,10 @@
 // usage: node derive-network.mjs '{"before":{"dns":0,"gw":"answers","web":0},"after":{"dns":3,"gw":"answers","web":2}}'
 import { SCHEMA_V4, DNS_NAMES, WEB_PROBES, assessResult4 } from "../../../../lib/fix/result-v4.mjs";
 import { byId } from "../../../../lib/fix/catalog.mjs";
-const m = JSON.parse(process.argv[2]); const b = m.before || {}, a = m.after || {};
+import fs from "node:fs";
+const arg = process.argv[2]; const m = JSON.parse(fs.existsSync(arg) ? fs.readFileSync(arg, "utf8").replace(/^\uFEFF/, "") : arg);;
+// a file path is accepted because Windows PowerShell 5.1 strips the double quotes of a JSON argument
+ const b = m.before || {}, a = m.after || {};
 const v = [];
 if (a.dns != null) v.push({ check: "dns_resolve", before: b.dns ?? null, after: a.dns, total: DNS_NAMES.length });
 if (a.gw != null) v.push({ check: "net_gateway", before: b.gw ?? null, after: a.gw });

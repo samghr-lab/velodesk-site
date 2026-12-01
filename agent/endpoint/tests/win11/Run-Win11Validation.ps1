@@ -293,8 +293,25 @@ switch($Only){
       $null=$p.AddScript("function Read-Host{'YES'}; & '$agent' -Mode dns -RestoreRule log_override -KeyName '$tag' -RunId '$runId' -Nonce '$nonce' -DeviceId '$dev' -OutFile '$o'")
       $h=$p.BeginInvoke(); $sw=[Diagnostics.Stopwatch]::StartNew(); while($sw.Elapsed.TotalSeconds -lt $t -and -not $h.IsCompleted){ Start-Sleep -Milliseconds 100 }
       $done=$h.IsCompleted; if(-not $done){ try{ $stop=$p.BeginStop($null,$null); $null=$stop.AsyncWaitHandle.WaitOne(90000) }catch{} }
+      $diag=''; try{ $er=@($p.Streams.Error | Select-Object -First 3 | ForEach-Object { "$_" }) -join ' | '; $inf=@($p.Streams.Information | Select-Object -Last 4 | ForEach-Object { "$_" }) -join ' | '; $diag="state=$($p.InvocationStateInfo.State); errors=[$er]; last console lines=[$inf]" }catch{ $diag="diag failed: $($_.Exception.Message)" }
       $p.Dispose(); $rs.Dispose()
-      Judge-Int "P3INT-stop-$t" ("PowerShell.Stop() after ${t}s (the run had " + $(if($done){'already finished'}else{'not finished'}) + ')') $o "elapsed=$([int]$sw.Elapsed.TotalSeconds)s"
+      Judge-Int "P3INT-stop-$t" ("PowerShell.Stop() after ${t}s (the run had " + $(if($done){'already finished'}else{'not finished'}) + ')') $o "elapsed=$([int]$sw.Elapsed.TotalSeconds)s; $diag"
+    }
+    # (c0) a REAL console Ctrl+C: the Agent runs in its own hidden console, Ctrl+C is delivered with GenerateConsoleCtrlEvent (what a technician pressing Ctrl+C does)
+    Add-Type -Namespace VdWin -Name Con -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern bool AttachConsole(uint pid);
+[System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern bool FreeConsole();
+[System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern bool SetConsoleCtrlHandler(System.IntPtr h, bool add);
+[System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern bool GenerateConsoleCtrlEvent(uint ev, uint grp);
+'@ -ErrorAction SilentlyContinue
+    foreach($t in 3,10,20){
+      $o=Join-Path $OutDir "int-ctrlc-$t.json"; Remove-Item $o -ErrorAction SilentlyContinue; $lg=Join-Path $OutDir "int-ctrlc-$t.log"
+      $cmd="function Read-Host{'YES'}; & '$agent' -Mode dns -RestoreRule log_override -KeyName '$tag' -RunId '$runId' -Nonce '$nonce' -DeviceId '$dev' -OutFile '$o' *> '$lg'"
+      $pr=Start-Process -FilePath $ps -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-Command',$cmd) -PassThru -WindowStyle Hidden
+      $null=$pr.WaitForExit($t*1000); $was=$pr.HasExited; $sent='n/a'
+      if(-not $was){ $null=[VdWin.Con]::FreeConsole(); $att=[VdWin.Con]::AttachConsole([uint32]$pr.Id); $null=[VdWin.Con]::SetConsoleCtrlHandler([IntPtr]::Zero,$true); $sent=[VdWin.Con]::GenerateConsoleCtrlEvent(0,0); Start-Sleep -Seconds 1; $null=[VdWin.Con]::FreeConsole(); $null=[VdWin.Con]::SetConsoleCtrlHandler([IntPtr]::Zero,$false); $sent="attach=$att sent=$sent"; $null=$pr.WaitForExit(90000); if(-not $pr.HasExited){ Stop-Process -Id $pr.Id -Force; $sent+=' (had to be force-killed)' } }
+      $tail=@(Get-Content $lg -ErrorAction SilentlyContinue | Select-Object -Last 3) -join ' | '
+      Judge-Int "P3INT-ctrlc-$t" ("console Ctrl+C after ${t}s (the process " + $(if($was){'had already exited'}else{'was running'}) + ')') $o "ctrl: $sent; exit=$($pr.ExitCode); agent output tail=[$tail]"
     }
     foreach($t in 4,12){
       $o=Join-Path $OutDir "int-kill-$t.json"; Remove-Item $o -ErrorAction SilentlyContinue
@@ -331,6 +348,7 @@ switch($Only){
   $reg='HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
   $keep=@{}; foreach($n in 'ProxyEnable','ProxyServer','ProxyOverride','AutoConfigURL'){ $keep[$n]=(Get-ItemProperty $reg -Name $n -ErrorAction SilentlyContinue).$n }
   $sim=Join-Path $PSScriptRoot 'proxy-sim.mjs'
+  function Derive($b,$m){ $f=Join-Path $OutDir ('derive-'+[guid]::NewGuid().ToString('N').Substring(0,6)+'.json'); [IO.File]::WriteAllText($f,("{`"before`":$b,`"after`":"+($m | ConvertTo-Json -Compress)+"}")); (& node (Join-Path $PSScriptRoot 'derive-network.mjs') $f 2>&1 | Out-String).Trim() }
   function Probe([string]$label,[string]$mode,[int]$port){
     $pp=$null
     try{
@@ -345,13 +363,13 @@ switch($Only){
     # fault observed BEFORE (as an Agent would see it on a machine whose web does not work): dns 0, web 0
     $b='{"dns":0,"gw":"answers","web":0}'
     $m=Probe 'direct' $null 0
-    if($m){ $d=(& node (Join-Path $PSScriptRoot 'derive-network.mjs') ("{""before"":$b,""after"":"+($m | ConvertTo-Json -Compress)+"}") | Out-String).Trim(); Rec 'P3PROXY-direct' $(if($m.web -ge 1){'PASS'}else{'INCONCLUSIVE'}) 'no proxy: the web probes reach the Internet' ("measured=$($m | ConvertTo-Json -Compress); server derives $d") }
+    if($m){ $d=(Derive $b $m); Rec 'P3PROXY-direct' $(if($m.web -ge 1){'PASS'}else{'INCONCLUSIVE'}) 'no proxy: the web probes reach the Internet' ("measured=$($m | ConvertTo-Json -Compress); server derives $d") }
     $m=Probe 'forward' 'forward' 18081
-    if($m){ $d=(& node (Join-Path $PSScriptRoot 'derive-network.mjs') ("{""before"":$b,""after"":"+($m | ConvertTo-Json -Compress)+"}") | Out-String).Trim(); Rec 'P3PROXY-forward' $(if($m.web -ge 1){'PASS'}else{'FAIL'}) 'a WORKING proxy (system proxy setting): the probes honour it and the web counts' ("measured=$($m | ConvertTo-Json -Compress); proxy log lines=$(@(Get-Content (Join-Path $OutDir 'proxy-forward.log') -ErrorAction SilentlyContinue).Count); server derives $d") }
+    if($m){ $d=(Derive $b $m); Rec 'P3PROXY-forward' $(if($m.web -ge 1){'PASS'}else{'FAIL'}) 'a WORKING proxy (system proxy setting): the probes honour it and the web counts' ("measured=$($m | ConvertTo-Json -Compress); proxy log lines=$(@(Get-Content (Join-Path $OutDir 'proxy-forward.log') -ErrorAction SilentlyContinue).Count); server derives $d") }
     $m=Probe 'captive' 'captive' 18082
-    if($m){ $d=(& node (Join-Path $PSScriptRoot 'derive-network.mjs') ("{""before"":$b,""after"":"+($m | ConvertTo-Json -Compress)+"}") | Out-String).Trim(); Rec 'P3PROXY-captive' $(if($m.web -le 1){'PASS'}else{'FAIL'}) 'a proxy that answers plain HTTP with a login page: that page must NOT count (web <= 1, HTTPS tunnelled)' ("measured=$($m | ConvertTo-Json -Compress); server derives $d") }
+    if($m){ $d=(Derive $b $m); Rec 'P3PROXY-captive' $(if($m.web -le 1){'PASS'}else{'FAIL'}) 'a proxy that answers plain HTTP with a login page: that page must NOT count (web <= 1, HTTPS tunnelled)' ("measured=$($m | ConvertTo-Json -Compress); server derives $d") }
     $m=Probe 'block' 'block' 18083
-    if($m){ $d=(& node (Join-Path $PSScriptRoot 'derive-network.mjs') ("{""before"":$b,""after"":"+($m | ConvertTo-Json -Compress)+"}") | Out-String).Trim()
+    if($m){ $d=(Derive $b $m)
       Rec 'P3PROXY-block' $(if($m.web -eq 0){'INFO'}else{'FAIL'}) 'a proxy that refuses everything (policy block): web=0. KNOWN RISK: the network repair cannot be proven here; see the derived status' ("measured=$($m | ConvertTo-Json -Compress); server derives $d (the Internet may be fine for the user's apps through an allow-listed route; this check cannot know)") }
   } finally { foreach($n in $keep.Keys){ if($null -ne $keep[$n]){ Set-ItemProperty $reg -Name $n -Value $keep[$n] -ErrorAction SilentlyContinue } else { Remove-ItemProperty $reg -Name $n -ErrorAction SilentlyContinue } }
     Rec 'P3PROXY-restored' 'INFO' 'proxy settings restored' ("ProxyEnable=$((Get-ItemProperty $reg -Name ProxyEnable -ErrorAction SilentlyContinue).ProxyEnable) ProxyServer=$((Get-ItemProperty $reg -Name ProxyServer -ErrorAction SilentlyContinue).ProxyServer)") }
