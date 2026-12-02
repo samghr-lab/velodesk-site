@@ -15,7 +15,7 @@ const ALLOW_ALL_FOR_TESTS = async () => ({ ok: true });
 const dir = new URL("../lib/business/", import.meta.url), src = (f) => readFileSync(new URL(f, dir), "utf8");
 const strip = (s) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
 const imports = (f) => [...strip(src(f)).matchAll(/(?:from|import)\s*\(?\s*["']([^"']+)["']/g)].map((m) => m[1]);
-const SD = ["servicedesk-adapter.mjs", "servicedesk-model.mjs", "attestation.mjs", "offboarding.mjs"], AGENT = ["policy.mjs", "agent-permit-contract.mjs", "lifecycle.mjs"], SHARED = ["fix-registry.mjs", "ids.mjs", "ticket.mjs", "priority-map.mjs"];
+const SD = ["servicedesk-adapter.mjs", "servicedesk-model.mjs", "attestation.mjs", "offboarding.mjs"], AGENT = ["policy.mjs", "agent-permit-contract.mjs", "lifecycle.mjs", "ai-gateway.mjs", "ai-triage.mjs"], SHARED = ["fix-registry.mjs", "ids.mjs", "ticket.mjs", "priority-map.mjs"];
 
 test("every business module is classified into exactly one track (a new module must be classified here on purpose)", () => {
   assert.deepEqual(readdirSync(dir).filter((f) => f.endsWith(".mjs") && ![...SD, ...AGENT, ...SHARED].includes(f)), []);
