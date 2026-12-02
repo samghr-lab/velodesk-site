@@ -1,7 +1,7 @@
 <# Windows 11 validation harness (TEST ONLY, isolated from production code). It never edits the Agent, the fixes, the trees or /demo.
    It runs on a GitHub-hosted Windows 11 runner (a CI runner, NOT a VM owned by the owner, NO snapshot). Every result is printed as: [CLASS] id :: what :: detail
    Classes: PASS / FAIL / BLOCKED / NOT_TESTED / INCONCLUSIVE / INFO.  Run in Windows PowerShell 5.1 as Administrator.
-   Sections (-Only): env, sysprot, acl, core, fixes, sec, sfc, network, phase3, p3int, p3proxy, p3net #>
+   Sections (-Only): env, sysprot, acl, core, fixes, sec, sfc, network, phase3, p3int, p3proxy, p3net, p3netfault #>
 param([Parameter(Mandatory)][string]$Only,[Parameter(Mandatory)][string]$OutDir)
 $ErrorActionPreference='Continue'
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
@@ -331,6 +331,14 @@ switch($Only){
       $done=$h.IsCompleted; if(-not $done){ try{ $stop=$p.BeginStop($null,$null); $null=$stop.AsyncWaitHandle.WaitOne(120000) }catch{} }; $p.Dispose(); $rs.Dispose()
       Judge-Int "P3INT-slow-$t" ("PowerShell.Stop() after ${t}s with a dead DNS server (the run " + $(if($done){'had finished'}else{'was cut'}) + ')') $o "elapsed=$([int]$sw.Elapsed.TotalSeconds)s"
     }
+    foreach($t in 45,60){
+      $o=Join-Path $OutDir "int-ctrlc-slow-$t.json"; Remove-Item $o -ErrorAction SilentlyContinue; $lg=Join-Path $OutDir "int-ctrlc-slow-$t.log"
+      $cmd="function Read-Host{'YES'}; & '$agent' -Mode dns -RestoreRule log_override -KeyName '$tag' -RunId '$runId' -Nonce '$nonce' -DeviceId '$dev' -OutFile '$o' *> '$lg'"
+      $pr=Start-Process -FilePath $ps -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-Command',$cmd) -PassThru -WindowStyle Hidden
+      $null=$pr.WaitForExit($t*1000); $was=$pr.HasExited; $sent='n/a'
+      if(-not $was){ $null=[VdWin.Con]::FreeConsole(); $att=[VdWin.Con]::AttachConsole([uint32]$pr.Id); $null=[VdWin.Con]::SetConsoleCtrlHandler([IntPtr]::Zero,$true); $sent=[VdWin.Con]::GenerateConsoleCtrlEvent(0,0); Start-Sleep -Seconds 1; $null=[VdWin.Con]::FreeConsole(); $null=[VdWin.Con]::SetConsoleCtrlHandler([IntPtr]::Zero,$false); $sent="attach=$att sent=$sent"; $null=$pr.WaitForExit(120000); if(-not $pr.HasExited){ Stop-Process -Id $pr.Id -Force; $sent+=' (had to be force-killed)' } }
+      Judge-Int "P3INT-ctrlc-slow-$t" ("console Ctrl+C after ${t}s with a dead DNS server (the process " + $(if($was){'had already exited'}else{'was running'}) + ')') $o "ctrl: $sent; exit=$($pr.ExitCode)"
+    }
   } finally { if($old.Count -gt 0){ Set-DnsClientServerAddress -InterfaceIndex $idx -ServerAddresses $old } else { Set-DnsClientServerAddress -InterfaceIndex $idx -ResetServerAddresses }; Clear-DnsClientCache
     Rec 'P3INT-restored' 'INFO' 'DNS servers restored' ("before=[$($old -join ',')] now=[$((Get-DnsClientServerAddress -InterfaceIndex $idx -AddressFamily IPv4).ServerAddresses -join ',')]") }
   # (c) interruption during the FIX itself with a service involved: the Spooler must come back (service guard), whatever the stop point
@@ -400,6 +408,29 @@ switch($Only){
   else { Rec 'P3NET-result' 'FAIL' 'real network repair' "no result file; agent exit=$($r.code)" }
   Rec 'P3NET-post' 'INFO' 'network state after' ((Get-NetIPConfiguration | ForEach-Object { "{0} ip={1} gw={2} dns={3}" -f $_.InterfaceAlias,($_.IPv4Address.IPAddress -join ','),($_.IPv4DefaultGateway.NextHop -join ','),($_.DNSServer.ServerAddresses -join ',') }) -join ' ; ')
   Rec 'P3NET-reboot' 'INFO' 'winsock reset needs a reboot to take full effect' 'the runner is NOT rebooted by this test; the Agent status must therefore be inconclusive (reboot_required) at best, never success'
+}
+'p3netfault' {
+  # A REAL network fault, then the real repair: the default route is removed (the machine loses its gateway), then the Agent runs ipconfig /release, /renew, /flushdns, netsh winsock reset. DHCP renew should bring the route back.
+  # The runner may lose its GitHub connection for the seconds the fault lasts; the route is re-created by this script if the repair did not bring it back.
+  $null=Ensure-Enroll
+  $rt=@(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Where-Object { $_.NextHop -ne '0.0.0.0' }) | Select-Object -First 1
+  if(-not $rt){ Rec 'P3NETF' 'INCONCLUSIVE' 'real fault then repair' 'no default route to remove'; return }
+  $gwAddr=$rt.NextHop; $ifx=$rt.InterfaceIndex; $met=$rt.RouteMetric
+  Rec 'P3NETF-pre' 'INFO' 'route before' ("gw=$gwAddr if=$ifx metric=$met")
+  try{
+    Get-NetRoute -DestinationPrefix '0.0.0.0/0' | Remove-NetRoute -Confirm:$false -ErrorAction SilentlyContinue
+    $gone=-not (Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Where-Object { $_.NextHop -ne '0.0.0.0' })
+    Write-Host "FAULT-INJECTED default route removed=$gone at $((Get-Date).ToUniversalTime().ToString('o'))"
+    $o=Join-Path $OutDir 'netfault.json'; $r=Run-Agent 'network' 'YES' 'log_override' $o
+    Write-Host "REPAIR-RETURNED at $((Get-Date).ToUniversalTime().ToString('o')) exit=$($r.code)"
+    $back=[bool](Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Where-Object { $_.NextHop -ne '0.0.0.0' })
+    if(Test-Path $o){ Write-Host "RESULT-JSON $(Get-Content $o -Raw)"; $j=Get-Content $o -Raw | ConvertFrom-Json; $v=Verify $o @('--rule','log_override')
+      Rec 'P3NETF-result' 'INFO' 'fault injected (default route removed), then the real repair' ("route removed=$gone; route back after repair=$back; agent exit=$($r.code); status=$($j.status); measurements=[$((@($j.verification)|ForEach-Object{'{0}:{1}->{2}' -f $_.check,$_.before,$_.after}) -join ', ')]; server verify code=$($v.code) $(($v.out -replace '\s+',' ').Trim())") }
+    else { Rec 'P3NETF-result' 'FAIL' 'fault then repair' "no result file; agent exit=$($r.code); route back=$back" }
+  } finally {
+    if(-not (Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Where-Object { $_.NextHop -ne '0.0.0.0' })){ New-NetRoute -DestinationPrefix '0.0.0.0/0' -InterfaceIndex $ifx -NextHop $gwAddr -RouteMetric $met -ErrorAction SilentlyContinue | Out-Null; Rec 'P3NETF-manual-restore' 'INFO' 'the repair did NOT bring the route back; it was re-created by the test' "gw=$gwAddr" }
+    Rec 'P3NETF-post' 'INFO' 'route after' ((Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | ForEach-Object { "gw=$($_.NextHop) if=$($_.InterfaceIndex)" }) -join '; ')
+  }
 }
 'network' {
   $o=Join-Path $OutDir 'network-no.json'; $b=(Get-NetIPConfiguration | ForEach-Object { "{0}:{1}" -f $_.InterfaceAlias,($_.IPv4Address.IPAddress -join ',') }) -join ';'

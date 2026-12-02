@@ -70,6 +70,10 @@ jobs:
         shell: powershell
         continue-on-error: true
         run: .\agent\endpoint\tests\win11\Run-Win11Validation.ps1 -Only p3net -OutDir "$env:RUNNER_TEMP\w11"
+      - name: 12 Phase 3 real network fault then real repair (default route removed first)
+        shell: powershell
+        continue-on-error: true
+        run: .\agent\endpoint\tests\win11\Run-Win11Validation.ps1 -Only p3netfault -OutDir "$env:RUNNER_TEMP\w11"
   sfc:
     if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[sfc]') }}
     runs-on: windows-11-arm
