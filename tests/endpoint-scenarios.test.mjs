@@ -48,7 +48,7 @@ const EXPECT = { // exit code of the process, status in the signed result (/4), 
   S32: [1, "failed", "failed", true], S33: [7, "partial", "partial", true], S34: [0, "inconclusive", "inconclusive", true], S35: [0, "inconclusive", "inconclusive", true], S36: [0, "success", "success", true],
   S37: [1, "failed", "failed", true], S38: [0, "success", "success", true], S39: [0, "success", "success", true], S40: [0, "inconclusive", "inconclusive", true], S41: [0, "inconclusive", "inconclusive", true],
   S42: [1, "failed", "failed", true], S43: [0, "inconclusive", "inconclusive", true], S44: [0, "inconclusive", "inconclusive", true], S45: [7, "partial", "partial", true], S46: [1, "failed", "failed", true],
-  S47: [null, "interrupted", "interrupted", true], S48: [null, "interrupted", "interrupted", true],
+  S47: [null, "interrupted", "interrupted", true], S48: [null, "interrupted", "interrupted", true], S49: [0, "success", "success", true],
 };
 test("SC-00 the card is declared as written by the executor and lists what it does not know", () => {
   const c = JSON.parse(fs.readFileSync("agent/endpoint/tests/windows-card.json", "utf8")); assert.match(c._note, /WRITTEN BY THE EXECUTOR/); assert.match(c._note, /محاكاة تنفيذ/); assert.ok(c.unknowns.length >= 3);
@@ -109,6 +109,7 @@ for (const id of Object.keys(EXPECT)) {
     if (REASON[id]) assert.deepEqual(a.reasons, REASON[id]);
     if (["S32", "S33", "S34", "S42", "S44", "S46", "S36", "S38", "S39", "S40", "S41"].includes(id)) assert.equal(x.raw.steps[0].exitCode, 0, "the command itself exited 0: that proved nothing either way");
     if (id === "S38") assert.equal(x.raw.verification.find((v) => v.check === "net_gateway").after, "answers", "ICMP blocked, the neighbour entry answered");
+    if (id === "S49") assert.equal(x.raw.verification.find((v) => v.check === "net_gateway").before, "none", "no default route is measured as none, not as unmeasurable (real Windows 11 throws ObjectNotFound)");
     if (id === "S39") assert.equal(x.raw.verification.find((v) => v.check === "net_web").after, 1, "the captive-portal page did not count");
     if (id === "S35" || id === "S43") assert.equal(x.raw.verification.length, 0);
     if (id === "S41") assert.ok(!x.raw.verification.some((v) => v.check === "net_gateway"), "the unmeasurable check is absent, not zero");

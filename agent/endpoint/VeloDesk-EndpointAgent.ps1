@@ -259,7 +259,10 @@ function Get-VdTempCount{ try{ $t=$env:TEMP; if([string]::IsNullOrEmpty($t)){ret
 # ---- Phase 3 measurements: READ-ONLY. $null = could not be measured (then the check is simply not reported and the status stays inconclusive; absence is never read as success) ----
 function Get-VdDnsCount{ try{ if(-not (Get-Command Resolve-DnsName -ErrorAction SilentlyContinue)){return $null}; $ok=0; foreach($n in $DnsNames){ try{ $r=@(Resolve-DnsName -Name $n -Type A -DnsOnly -ErrorAction Stop); if($r.Count -gt 0){$ok++} }catch{} }; return [int]$ok }catch{ return $null } }
 # none = no default route; present = a route but no answer; answers = ICMP reply OR a reachable neighbour entry. ICMP alone is never the verdict.
-function Get-VdGateway{ try{ $rt=@(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction Stop | Where-Object{ $_.NextHop -and $_.NextHop -ne '0.0.0.0' } | Sort-Object RouteMetric); if($rt.Count -eq 0){return 'none'}
+function Get-VdGateway{ try{
+  # with no default route Get-NetRoute THROWS "No MSFT_NetRoute objects found" (ObjectNotFound) instead of returning nothing (seen on real Windows 11): that is the answer "none", not an unmeasurable check
+  try{ $rt=@(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction Stop | Where-Object{ $_.NextHop -and $_.NextHop -ne '0.0.0.0' } | Sort-Object RouteMetric) }catch{ if($_.CategoryInfo.Category -eq 'ObjectNotFound' -or [string]$_.FullyQualifiedErrorId -like '*NotFound*'){ $rt=@() } else { throw } }
+  if($rt.Count -eq 0){return 'none'}
   $nh=[string]$rt[0].NextHop; $answers=$false
   try{ if(Test-Connection -ComputerName $nh -Count 1 -Quiet -ErrorAction Stop){$answers=$true} }catch{}
   if(-not $answers){ try{ if(@(Get-NetNeighbor -IPAddress $nh -ErrorAction Stop | Where-Object{ @('Reachable','Stale','Permanent') -contains [string]$_.State }).Count -gt 0){$answers=$true} }catch{} }

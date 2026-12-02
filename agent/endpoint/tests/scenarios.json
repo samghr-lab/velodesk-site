@@ -46,5 +46,6 @@
  {"id":"S45","title":"printer: locked job files, step errors, 3 -> 1 jobs left: partial","mode":"printer","rule":"block","admin":true,"answer":"YES","restore":"ok","removeFails":true,"spool":[3,1]},
  {"id":"S46","title":"explorer: the kill did nothing, the same process is still running (not replaced): failed","mode":"explorer","rule":"block","admin":false,"answer":"YES","restore":"ok","explorerSurvives":true},
  {"id":"S47","title":"dns: the run is interrupted DURING the fix (ipconfig): interrupted, no measurement is read","mode":"dns","rule":"block","admin":true,"answer":"YES","restore":"ok","interruptAt":"ipconfig"},
- {"id":"S48","title":"dns: the run is interrupted DURING the verification: nothing may be claimed","mode":"dns","rule":"block","admin":true,"answer":"YES","restore":"ok","interruptAtMeasure":true}
+ {"id":"S48","title":"dns: the run is interrupted DURING the verification: nothing may be claimed","mode":"dns","rule":"block","admin":true,"answer":"YES","restore":"ok","interruptAtMeasure":true},
+ {"id":"S49","title":"network: the machine had NO default route before (real Windows throws ObjectNotFound there) and the repair brought it back: gateway none -> answers, success","mode":"network","rule":"block","admin":true,"answer":"YES","restore":"ok","gw":["none","answers"]}
 ]

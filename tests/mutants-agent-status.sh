@@ -48,6 +48,7 @@ m a27-replaced-default-true "\$rep=(@(\$ea).Count -gt 0); foreach" "\$rep=\$true
 m a28-measure-when-interrupted "if(\$state -ne 'interrupted'){" "if(\$true){"
 m a29-baseline-faked "'dns'{\$vb.dns=Get-VdDnsCount}" "'dns'{\$vb.dns=3}"
 m a30-captive-counts "([string]\$r.Content).Trim() -eq 'Microsoft Connect Test'" "([string]\$r.Content).Trim() -ne ''"
+m a33-notfound-is-unmeasurable "if(\$_.CategoryInfo.Category -eq 'ObjectNotFound' -or [string]\$_.FullyQualifiedErrorId -like '*NotFound*'){ \$rt=@() } else { throw }" "throw"
 m a31-route-none-lost "if(\$rt.Count -eq 0){return 'none'}" "if(\$rt.Count -eq 0){return 'present'}"
 m a32-interrupt-not-written "if(-not \$measured){\$state='interrupted'; \$ctx.verification=@()}" ""
 echo "mutants: $n, survived: $surv, bad patterns: $bad"; [ $surv -eq 0 ] && [ $bad -eq 0 ]
