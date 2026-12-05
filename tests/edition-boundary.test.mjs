@@ -17,7 +17,8 @@ function resolveSpec(from, spec, files) {
   for (const c of [base, base + ".js", base + ".mjs", base + "/index.js"]) if (files.has(c)) return c;
   return base;
 }
-const isBusiness = (f) => f.startsWith("lib/business/");
+/* S4: lib/platform/ is the Business composition layer (it wires login, sessions, limits and the report pipeline); Personal/shared/runtime files must never reach it */
+const isBusiness = (f) => f.startsWith("lib/business/") || f.startsWith("lib/platform/");
 const isTest = (f) => f.startsWith("tests/");
 const isPersonalOrShared = (f) => !isBusiness(f) && !isTest(f) && !f.startsWith("tools/");
 /* files: Map(relative path -> source). Returns a list of boundary violations. */
@@ -45,7 +46,9 @@ test("boundary: no Personal / shared / runtime file can reach a Business module 
   assert.deepEqual(violations(real), []);
 });
 test("boundary: Business modules depend only on the shared engines, never on Personal files, pages or functions", () => {
-  for (const f of real.keys()) if (isBusiness(f)) for (const s of importsOf(real.get(f))) assert.ok(s.startsWith("./") || s.startsWith("../fix/") || s.startsWith("node:") || s === "../limits/approval-window.mjs" /* the ONE shared leaf (imports nothing) holding the approval window parameter */, f + " imports " + s);
+  const PLATFORM_OK = ["./", "../business/", "../store/", "../identity/", "../authority/", "../privacy/", "../integrity/", "../limits/", "../fix/", "node:"]; /* S4: the composition layer may use the Business and store/identity libraries, nothing Personal */
+  for (const f of real.keys()) if (f.startsWith("lib/platform/")) for (const s of importsOf(real.get(f))) assert.ok(PLATFORM_OK.some((p) => s.startsWith(p)), f + " imports " + s);
+  for (const f of real.keys()) if (isBusiness(f) && !f.startsWith("lib/platform/")) for (const s of importsOf(real.get(f))) assert.ok(s.startsWith("./") || s.startsWith("../fix/") || s.startsWith("node:") || s === "../limits/approval-window.mjs" /* the ONE shared leaf (imports nothing) holding the approval window parameter */, f + " imports " + s);
   for (const f of real.keys()) if (isBusiness(f)) assert.ok(!/history\.js|VDHistory|diagnostic-history/.test(real.get(f)), f + " must not know about the Personal history");
 });
 test("boundary: the checker itself catches a crossing (negative tests on synthetic projects)", () => {
