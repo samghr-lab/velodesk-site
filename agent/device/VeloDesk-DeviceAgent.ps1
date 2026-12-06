@@ -402,21 +402,58 @@ function Test-VdRelease($Rel,$Cfg,[int]$CurrentVersion,[int]$FloorVersion,[long]
  if($CurrentVersion -lt [int]$m.minVersion){return @{ok=$false;reason='must_update_stepwise'}}
  return @{ok=$true;reason='ok'}
 }
-function Install-VdUpdate([string]$ScriptPath,[byte[]]$Bytes,$Manifest,[string]$StateDir){
+function Get-VdFileVersion([byte[]]$Bytes){ $m=[regex]::Match((New-Object System.Text.UTF8Encoding($false)).GetString($Bytes),'(?m)^\$AgentVersion\s*=\s*(\d{1,9})\s*$'); if($m.Success){return [int]$m.Groups[1].Value}; return -1 }
+# Update = verify everything BEFORE the swap, raise the floor FIRST (a version that was ever tried is never retried), swap with File.Replace (one replace, the old file kept as .prev), then a HEALTH CHECK of the new file;
+# if it fails the previous file is restored and its hash re-verified. $Health: scriptblock taking the script path, returning $true only for a healthy new agent (the caller runs the new file's own self-test in a child process).
+function Install-VdUpdate([string]$ScriptPath,[byte[]]$Bytes,$Manifest,[string]$StateDir,[scriptblock]$Health=$null){
  if($Bytes.Length -ne [long]$Manifest.size){return @{ok=$false;reason='size_mismatch'}}
  if((Get-VdSha256Hex $Bytes) -cne [string]$Manifest.sha256){return @{ok=$false;reason='hash_mismatch'}}
- $dir=Split-Path -Parent $ScriptPath; $stage=Join-Path $dir ('.stage-'+[guid]::NewGuid().ToString('N')+'.ps1')
+ if((Get-VdFileVersion $Bytes) -ne [int]$Manifest.version){return @{ok=$false;reason='version_mismatch_in_file'}}   # the signed version number and the file's own must agree
+ $dir=Split-Path -Parent $ScriptPath; $stage=Join-Path $dir ('.stage-'+[guid]::NewGuid().ToString('N')+'.ps1'); $prev=$ScriptPath+'.prev'
  try{
   [System.IO.File]::WriteAllBytes($stage,$Bytes)
   if((Get-VdSha256Hex ([System.IO.File]::ReadAllBytes($stage))) -cne [string]$Manifest.sha256){return @{ok=$false;reason='hash_mismatch_on_disk'}}   # re-read: what is on disk is what was verified
   $errs=$null; $tok=$null; [void][System.Management.Automation.Language.Parser]::ParseFile($stage,[ref]$tok,[ref]$errs); if($errs -and $errs.Count -gt 0){return @{ok=$false;reason='syntax_error'}}
-  $prev=$ScriptPath+'.prev'; if(Test-Path -LiteralPath $ScriptPath){ Copy-Item -LiteralPath $ScriptPath -Destination $prev -Force }
-  Move-Item -LiteralPath $stage -Destination $ScriptPath -Force
-  New-Item -ItemType Directory -Force -Path $StateDir | Out-Null
-  $floor=Join-Path $StateDir 'version-floor.txt'; Set-Content -LiteralPath $floor -Value ([string][int]$Manifest.version) -Encoding ASCII
-  Set-Content -LiteralPath (Join-Path $StateDir 'update-pending-health.txt') -Value ([string][int]$Manifest.version) -Encoding ASCII
+  $oldHash=$null; $hadOld=Test-Path -LiteralPath $ScriptPath; if($hadOld){ $oldHash=Get-VdSha256Hex ([System.IO.File]::ReadAllBytes($ScriptPath)) }
+  try{ New-Item -ItemType Directory -Force -Path $StateDir | Out-Null
+   Set-Content -LiteralPath (Join-Path $StateDir 'version-floor.txt') -Value ([string][int]$Manifest.version) -Encoding ASCII
+   Set-Content -LiteralPath (Join-Path $StateDir 'update-pending-health.txt') -Value ("{0} 0" -f [int]$Manifest.version) -Encoding ASCII }catch{ return @{ok=$false;reason='state_write_failed'} }   # nothing was swapped yet
+  try{ if($hadOld){ [System.IO.File]::Replace($stage,$ScriptPath,$prev,$true) } else { [System.IO.File]::Move($stage,$ScriptPath) } }catch{ return @{ok=$false;reason='swap_failed'} }
+  $ok=$true; if((Get-VdSha256Hex ([System.IO.File]::ReadAllBytes($ScriptPath))) -cne [string]$Manifest.sha256){$ok=$false}
+  if($ok -and $Health){ try{ $ok=[bool](& $Health $ScriptPath) }catch{ $ok=$false } }
+  if(-not $ok){
+   if($hadOld){ try{ [System.IO.File]::Copy($prev,$ScriptPath,$true) }catch{ return @{ok=$false;reason='rollback_failed'} }; if((Get-VdSha256Hex ([System.IO.File]::ReadAllBytes($ScriptPath))) -cne $oldHash){return @{ok=$false;reason='rollback_failed'}} }
+   Remove-Item -LiteralPath (Join-Path $StateDir 'update-pending-health.txt') -Force -ErrorAction SilentlyContinue
+   return @{ok=$false;reason='health_check_failed_rolled_back'}
+  }
   return @{ok=$true;reason='installed'}
  } finally { if(Test-Path -LiteralPath $stage){Remove-Item -LiteralPath $stage -Force -ErrorAction SilentlyContinue} }
+}
+# crash-loop guard: a freshly installed version that never completes a cycle is rolled back after 3 starts
+function Invoke-VdHealthGate([string]$StateDir,[string]$ScriptPath){
+ $f=Join-Path $StateDir 'update-pending-health.txt'; if(-not (Test-Path -LiteralPath $f)){return 'none'}
+ $line=[string](Get-Content -LiteralPath $f -Encoding ASCII | Select-Object -First 1); $m=[regex]::Match($line,'^(\d{1,9}) (\d{1,3})$'); $n=if($m.Success){[int]$m.Groups[2].Value+1}else{99}
+ if($n -le 3){ Set-Content -LiteralPath $f -Value ("{0} {1}" -f $m.Groups[1].Value,$n) -Encoding ASCII; return 'counted' }
+ $prev=$ScriptPath+'.prev'; Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
+ if(Test-Path -LiteralPath $prev){ try{ [System.IO.File]::Copy($prev,$ScriptPath,$true); return 'rolled_back' }catch{ return 'rollback_failed' } }
+ return 'no_previous'
+}
+function Clear-VdPendingHealth([string]$StateDir){ Remove-Item -LiteralPath (Join-Path $StateDir 'update-pending-health.txt') -Force -ErrorAction SilentlyContinue }
+# one instance at a time (run-once and update share it). An exclusive file handle: released by the OS even if the process dies.
+function Enter-VdLock([string]$Dir,[int]$WaitMs=0){
+ New-Item -ItemType Directory -Force -Path $Dir | Out-Null; $p=Join-Path $Dir 'agent.lock'; $sw=[Diagnostics.Stopwatch]::StartNew()
+ do{ try{ return [System.IO.File]::Open($p,[System.IO.FileMode]::OpenOrCreate,[System.IO.FileAccess]::ReadWrite,[System.IO.FileShare]::None) }catch{ Start-Sleep -Milliseconds 200 } }while($sw.ElapsedMilliseconds -lt $WaitMs)
+ return $null
+}
+# enrolment secret: read from a protected FILE (never a command-line argument), then wiped (zero-overwrite + delete) BEFORE it is used; an ambiguous setup (file AND parameter) is refused
+function Clear-VdSecretFile([string]$Path){
+ try{ if(-not (Test-Path -LiteralPath $Path)){return $true}; $len=(Get-Item -LiteralPath $Path).Length; $fs=[System.IO.File]::Open($Path,[System.IO.FileMode]::Open,[System.IO.FileAccess]::Write,[System.IO.FileShare]::None); try{ $z=New-Object byte[] ([int][Math]::Max($len,1)); $fs.Write($z,0,$z.Length); $fs.Flush() } finally{ $fs.Dispose() }; Remove-Item -LiteralPath $Path -Force; return (-not (Test-Path -LiteralPath $Path)) }catch{ return $false }
+}
+function Get-VdEnrollmentToken([string]$Dir,[string]$Param){
+ $f=Join-Path $Dir 'enroll.token'; $has=Test-Path -LiteralPath $f
+ if($has -and -not [string]::IsNullOrEmpty($Param)){ [void](Clear-VdSecretFile $f); return $null }
+ if($has){ $t=''; try{ $t=([string](Get-Content -LiteralPath $f -Encoding ASCII -TotalCount 1)).Trim() }catch{}; if(-not (Clear-VdSecretFile $f)){return $null}; return $t }   # wipe first; if it cannot be wiped, do not use it
+ return $Param
 }
 function Get-VdVersionFloor([string]$StateDir){ $f=Join-Path $StateDir 'version-floor.txt'; if(Test-Path -LiteralPath $f){ $t=(Get-Content -LiteralPath $f -Encoding ASCII | Select-Object -First 1); if($t -match '^\d{1,9}$'){return [int]$t} }; return 0 }
 
@@ -473,11 +510,13 @@ function Send-VdPendingResults($Cfg,$Key,[string]$Dir){
 }
 function Invoke-VdCycle([string]$ConfigFile,[string]$ScriptPath){
  $dir=Split-Path -Parent $ConfigFile; if(Test-Path -LiteralPath (Join-Path $dir 'disabled')){return 'disabled'}
+ $gate=Invoke-VdHealthGate $dir $ScriptPath; if($gate -in @('rolled_back','rollback_failed','no_previous')){ Write-VdLog $dir "health gate: $gate"; return "health_gate:$gate" }
  $rc=Read-VdConfig $ConfigFile; if(-not $rc.ok){Write-VdLog $dir "config refused: $($rc.reason)"; return 'bad_config'}; $cfg=$rc.config
  $key=Get-DeviceKey $KeyName ([bool]$Tpm)
  Send-VdPendingResults $cfg $key $dir
  $c=Invoke-VdApi $cfg $key '/api/device/claim' @{agentVersion=$AgentVersion}
  if(-not $c.ok -or $null -eq $c.json){ Write-VdLog $dir "claim failed status=$($c.status)"; return 'claim_failed' }
+ Clear-VdPendingHealth $dir   # a full round trip to the platform worked: the new version is healthy
  if($null -eq $c.json.order){ return 'idle' }
  $req=$c.json.order; $v=Test-VdExecRequest $req $cfg (Get-VdUtcMs) $dir; if(-not $v.ok){ Write-VdLog $dir "request refused: $($v.reason)"; return "refused:$($v.reason)" }
  $lp=Get-VdLocalPolicyProblem $req; if($lp){ Write-VdLog $dir "request refused by local policy: $lp run=$($req.runId)"; Add-VdRunSeen $dir ([string]$req.runId); return "refused:$lp" }
@@ -503,20 +542,24 @@ switch($Mode){
   exit $(if($rc.ok){0}else{1})
  }
  'enroll'{
-  if($EnrollmentToken -notmatch '^[A-Za-z0-9_-]{43}$'){Write-Output 'Enrolment needs -EnrollmentToken (43 characters) from the company administrator.';exit 1}
   $rc=Read-VdConfig $ConfigPath; if(-not $rc.ok){Write-Output "config: $($rc.reason)";exit 1}
+  $EnrollmentToken=Get-VdEnrollmentToken $StateDir $EnrollmentToken   # the token file (preferred) is wiped here, before the network is touched
+  if($EnrollmentToken -notmatch '^[A-Za-z0-9_-]{43}$'){Write-Output 'Enrolment needs a valid token (43 characters) in enroll.token from the company administrator.';exit 1}
   $key=Get-DeviceKey $KeyName ([bool]$Tpm)
   $body=ConvertTo-Canonical @{token=$EnrollmentToken;publicKeyPem=(Get-PublicKeyPem $key);keyStorage=$(if($Tpm){'tpm'}else{'software'});hostname=$env:COMPUTERNAME.ToLowerInvariant();osBuild=[string][Environment]::OSVersion.Version.Build}
   try{[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12}catch{}
   try{ $r=Invoke-WebRequest -Uri (([string]$rc.config.platformUrl).TrimEnd('/')+'/api/device/enroll') -Method Post -Body $body -ContentType 'application/json' -UseBasicParsing -TimeoutSec 30 -MaximumRedirection 0 -ErrorAction Stop; Write-Output $r.Content; exit 0 }catch{ Write-Output 'enrolment refused or unreachable'; exit 1 }
  }
  'update'{
+  $lock=Enter-VdLock $StateDir 30000; if($null -eq $lock){Write-Output 'busy';exit 0}
   $rc=Read-VdConfig $ConfigPath; if(-not $rc.ok){Write-Output "config: $($rc.reason)";exit 1}; $cfg=$rc.config; $key=Get-DeviceKey $KeyName ([bool]$Tpm)
   $u=Invoke-VdApi $cfg $key '/api/device/update/check' @{currentVersion=$AgentVersion}; if(-not $u.ok -or $null -eq $u.json -or $null -eq $u.json.release){Write-Output 'no update';exit 0}
   $floor=Get-VdVersionFloor $StateDir; $v=Test-VdRelease $u.json.release $cfg $AgentVersion $floor (Get-VdUtcMs); if(-not $v.ok){Write-VdLog $StateDir "update refused: $($v.reason)"; Write-Output "update refused: $($v.reason)"; exit 1}
   $d=Invoke-VdApi $cfg $key '/api/device/update/download' @{version=[int]$u.json.release.manifest.version}; if(-not $d.ok -or $null -eq $d.json -or $d.json.contentBase64 -isnot [string]){Write-Output 'download failed';exit 1}
   try{$bytes=[Convert]::FromBase64String([string]$d.json.contentBase64)}catch{Write-Output 'download corrupt';exit 1}
-  $ir=Install-VdUpdate $MyInvocation.MyCommand.Path $bytes $u.json.release.manifest $StateDir; Write-VdLog $StateDir "update result: $($ir.reason)"; Write-Output "update: $($ir.reason)"; exit $(if($ir.ok){0}else{1})
+  $wantV=[int]$u.json.release.manifest.version; $cfgPath=$ConfigPath
+  $health={ param($p) $o=(& (Get-Process -Id $PID).Path -NoProfile -NonInteractive -File $p -Mode self-test -ConfigPath $cfgPath 2>&1 | Out-String); return ($LASTEXITCODE -eq 0 -and $o -match ('"agentVersion":'+$wantV+'[,}]')) }
+  $ir=Install-VdUpdate $MyInvocation.MyCommand.Path $bytes $u.json.release.manifest $StateDir $health; Write-VdLog $StateDir "update result: $($ir.reason)"; Write-Output "update: $($ir.reason)"; exit $(if($ir.ok){0}else{1})
  }
- default{ $res=Invoke-VdCycle $ConfigPath $MyInvocation.MyCommand.Path; Write-Output $res; exit 0 }
+ default{ $lock=Enter-VdLock $StateDir 0; if($null -eq $lock){Write-Output 'busy';exit 0}; $res=Invoke-VdCycle $ConfigPath $MyInvocation.MyCommand.Path; Write-Output $res; exit 0 }
 }

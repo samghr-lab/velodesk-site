@@ -14,7 +14,13 @@ switch($t_case.op){
  'auth' { $t_key=[System.Security.Cryptography.ECDsa]::Create([System.Security.Cryptography.ECCurve]::CreateFromFriendlyName('nistP256'))
    $t_out.headers=(Get-VdAuthHeaders 'POST' $t_case.path $t_case.body $t_key $t_case.deviceId ([long]$t_case.nowMs) $null); $t_out.publicKeyPem=(Get-PublicKeyPem $t_key) }
  'install' { $t_res=@(); $t_script=Join-Path $t_case.dir 'agent.ps1'
-   foreach($t_x in $t_case.cases){ $t_b=[Convert]::FromBase64String($t_x.bytesB64); $t_v=Install-VdUpdate $t_script $t_b $t_x.manifest $t_case.state; $t_res+=,@{ok=$t_v.ok;reason=$t_v.reason;floor=(Get-VdVersionFloor $t_case.state);prev=(Test-Path -LiteralPath ($t_script+'.prev'))} }; $t_out.results=$t_res }
+   foreach($t_x in $t_case.cases){ $t_b=[Convert]::FromBase64String($t_x.bytesB64); $t_h=$null; if($t_x.health -eq 'fail'){$t_h={ param($p) $false }} elseif($t_x.health -eq 'pass'){$t_h={ param($p) $true }} elseif($t_x.health -eq 'throw'){$t_h={ param($p) throw 'x' }}
+     $t_v=Install-VdUpdate $t_script $t_b $t_x.manifest $t_case.state $t_h; $t_mk=Join-Path $t_case.state 'update-pending-health.txt'
+     $t_res+=,@{ok=$t_v.ok;reason=$t_v.reason;floor=(Get-VdVersionFloor $t_case.state);prev=(Test-Path -LiteralPath ($t_script+'.prev'));marker=$(if(Test-Path -LiteralPath $t_mk){(Get-Content -LiteralPath $t_mk -Raw).Trim()}else{$null});sha=(Get-VdSha256Hex ([IO.File]::ReadAllBytes($t_script)))} }; $t_out.results=$t_res }
+ 'gate' { $t_script=Join-Path $t_case.dir 'agent.ps1'; $t_res=@(); for($t_i=0;$t_i -lt [int]$t_case.times;$t_i++){ $t_res+=,(Invoke-VdHealthGate $t_case.state $t_script) }; $t_out.results=$t_res; $t_out.scriptSha=(Get-VdSha256Hex ([IO.File]::ReadAllBytes($t_script))); $t_out.marker=(Test-Path -LiteralPath (Join-Path $t_case.state 'update-pending-health.txt')) }
+ 'lock' { $t_a=Enter-VdLock $t_case.dir 0; $t_b2=Enter-VdLock $t_case.dir 0; $t_out.first=($null -ne $t_a); $t_out.second=($null -ne $t_b2); $t_a.Dispose(); $t_c=Enter-VdLock $t_case.dir 0; $t_out.afterRelease=($null -ne $t_c); if($t_c){$t_c.Dispose()} }
+ 'token' { $t_res=@(); foreach($t_x in $t_case.cases){ $t_d=Join-Path $t_case.dir ([guid]::NewGuid().ToString('N')); New-Item -ItemType Directory -Force -Path $t_d | Out-Null; $t_f=Join-Path $t_d 'enroll.token'; if($null -ne $t_x.file){ [IO.File]::WriteAllText($t_f,[string]$t_x.file) }
+     $t_tok=Get-VdEnrollmentToken $t_d $t_x.param; $t_res+=,@{token=$t_tok;fileLeft=(Test-Path -LiteralPath $t_f)} }; $t_out.results=$t_res }
  default { throw 'bad op' }
 }
 $t_out | ConvertTo-Json -Depth 8 -Compress

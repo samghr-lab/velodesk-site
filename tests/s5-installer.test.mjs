@@ -28,8 +28,34 @@ T("S5-N3 plan: locked-down ACL with inheritance removed; two tasks as SYSTEM, no
 
 test("S5-N4 static: the installer applies the ACL BEFORE copying files, reads it back, verifies the hash first, self-tests before registering tasks, never disables TLS/policy, and never touches the old Agent", () => {
   const s = fs.readFileSync(INST, "utf8"), at = (re) => s.search(re);
-  assert.ok(at(/Set-VdLockedAcl \$plan\.installDir/) > 0 && at(/Set-VdLockedAcl \$plan\.installDir/) < at(/Copy-Item -LiteralPath \$AgentSource/), "ACL before copy");
-  assert.ok(at(/Get-Sha256HexOfFile \$AgentSource\) -cne/) < at(/Set-VdLockedAcl \$plan\.installDir/), "hash check before anything is written"); assert.ok(at(/-Mode self-test/) < at(/Register-ScheduledTask -TaskName \$t\.name/), "self-test before registering");
+  assert.ok(at(/Set-VdLockedAcl \$plan\.installDir/) > 0 && at(/Set-VdLockedAcl \$plan\.installDir/) < at(/WriteAllBytes\(\$plan\.agentPath/), "ACL before any file is written");
+  assert.ok(at(/Get-Sha256HexOfBytes \$agentBytes\) -cne/) < at(/Set-VdLockedAcl \$plan\.installDir/), "hash check before anything is written"); assert.ok(at(/-Mode self-test/) < at(/Register-ScheduledTask -TaskName \$t\.name/), "self-test before registering");
   assert.match(s, /Get-Acl -LiteralPath/); assert.match(s, /\/inheritance:r/); assert.ok(!/ExecutionPolicy\s+Bypass|ServerCertificateValidation|Invoke-Expression|\biex\b/i.test(s)); assert.ok(!/VeloDesk-EndpointAgent/.test(s), "the old Agent is not referenced, so it cannot be changed"); assert.match(s, /refused: run from an elevated session/);
   assert.match(s, /Remove-Item[^\n]*RemoveData|if\(\$RemoveData\)/, "data is only removed on explicit request");
+});
+
+T("S5-N5 ACL check also requires inheritance removed and a trusted owner (an owner can rewrite any ACL)", () => {
+  const C = [[[SYS, ADM], true, ADM, null], [[SYS, ADM], false, ADM, "inheritance_not_removed"], [[SYS, ADM], true, "S-1-5-21-1-2-3-1001", "unexpected_owner:S-1-5-21-1-2-3-1001"], [[SYS, ADM], true, SYS, null], [[SYS, ADM], true, "S-1-5-32-545", "unexpected_owner:S-1-5-32-545"]];
+  const r = drive({ op: "acl2", cases: C.map(([sids, protectedAcl, owner]) => ({ sids, protected: protectedAcl, owner })) }).results; C.forEach(([, , , want], i) => assert.equal(r[i].problem, want, String(i)));
+});
+
+T("S5-N6 installer version policy: no version / below the machine's floor / downgrade of what is installed are refused; the version is read from the file's own $AgentVersion line only", () => {
+  const C = [[6, 5, 5, null], [5, 5, 5, null], [4, 5, 0, "below_version_floor"], [5, 0, 6, "downgrade_refused"], [-1, 0, 0, "source_has_no_version"], [6, 0, 0, null]];
+  const out = drive({ op: "version", cases: C.map(([source, floor, installed]) => ({ source, floor, installed })), sources: ["$AgentVersion=7\n", "$AgentVersion = 12  \n", "# $AgentVersion=9\n", "x\n$AgentVersion=abc\n", "$AgentVersionX=3\n"] });
+  C.forEach(([, , , want], i) => assert.equal(out.results[i].problem, want, String(i))); assert.deepEqual(out.parsed, [7, 12, -1, -1, -1]);
+});
+
+test("S5-N7 static (installer): the enrolment token is never a command-line argument or plain parameter, is wiped in finally and on failure, hashes cover agent AND config, bytes are read once, failures roll back", () => {
+  const s = fs.readFileSync(INST, "utf8"), code = s.replace(/<#[\s\S]*?#>/g, "").replace(/#.*$/gm, "");
+  assert.ok(!/\[string\]\$EnrollmentToken\b/.test(s), "no plain-string token parameter"); assert.match(s, /\[securestring\]\$EnrollmentTokenSecure/); assert.ok(!/-EnrollmentToken\s+\$/.test(s) && !/-EnrollmentToken\b[^S]/.test(code), "the task arguments carry no token");
+  assert.match(s, /finally\{[^\n]*Clear-SecretFile \$tokenFile/); assert.match(s, /Clear-SecretFile \$tokenFile\s*\}catch\{[^}]*WARNING: the enrolment token file may still exist/); assert.match(s, /the enrolment token file could not be removed/);
+  assert.match(s, /ExpectedConfigSha256/); assert.match(s, /Get-FileBytesOnce \$AgentSource/); assert.match(s, /WriteAllBytes\(\$plan\.agentPath,\$agentBytes\)/); assert.ok(!/Copy-Item -LiteralPath \$AgentSource|Copy-Item -LiteralPath \$ConfigSource/.test(s), "no copy from the (possibly user-writable) source after hashing");
+  assert.match(s, /\.install-backup/); assert.match(s, /roll back to what was installed before/); assert.match(s, /\/setowner/); assert.match(s, /Test-NoReparsePointInPath/); assert.match(s, /Assert-VdTreeAcl \$plan\.installDir/);
+  assert.ok(s.search(/Test-VdVersionAllowed \(Get-VdSourceVersion/) < s.search(/Set-VdLockedAcl \$plan\.installDir/), "version policy before anything is written");
+});
+
+test("S5-N8 static (agent): update uses File.Replace + health check + rollback, floor raised before the swap, token read from a protected file and wiped, single-instance lock in both modes, no token parameter use in the installer's tasks", () => {
+  const a = fs.readFileSync(path.join(ROOT, "agent/device/VeloDesk-DeviceAgent.ps1"), "utf8");
+  assert.match(a, /\[System\.IO\.File\]::Replace\(\$stage,\$ScriptPath,\$prev,\$true\)/); assert.ok(a.search(/version-floor\.txt'\) -Value/) < a.search(/File\]::Replace/), "floor before swap"); assert.match(a, /health_check_failed_rolled_back/); assert.match(a, /rollback_failed/);
+  assert.match(a, /Get-VdEnrollmentToken \$StateDir \$EnrollmentToken/); assert.match(a, /Enter-VdLock \$StateDir 30000/); assert.match(a, /Enter-VdLock \$StateDir 0/); assert.match(a, /Invoke-VdHealthGate \$dir \$ScriptPath/); assert.match(a, /Clear-VdPendingHealth \$dir/);
 });

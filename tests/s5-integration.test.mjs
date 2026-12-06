@@ -13,6 +13,7 @@ import { createOwnershipRegistry } from "../lib/identity/device-ownership.mjs";
 import { newDeviceKey, signResult } from "../lib/integrity/signed-result.mjs";
 import { SCHEMA_V4, DNS_NAMES } from "../lib/fix/result-v4.mjs";
 import { IDS, byId } from "../lib/fix/catalog.mjs";
+import { createReconcileScheduler } from "../lib/platform/reconcile-scheduler.mjs";
 import { newRequestId } from "../lib/business/ids.mjs";
 
 const ALL = Object.fromEntries(IDS.map((f) => [f, true])), EXEC = newDeviceKey(), MIN = 60_000;
@@ -127,4 +128,12 @@ test("S5-J8 binding: an outcome can only touch the report waiting on that exact 
 test("S5-J9 only one live repair per device+fix: a second report for the same device waits for a human instead of queueing a duplicate", async () => {
   const s = await setup(); const r1 = await s.submit(), r2 = await s.submit(); const a1 = await s.approveBy(r1.reportId); assert.equal(a1.status, "queued");
   const a2 = await s.approveBy(r2.reportId, s.w.P.tech2); assert.equal(a2.status, "needs_technician"); assert.equal(a2.reason, "execution_already_queued");
+});
+
+test("S5-J10 scheduler + REAL core: a result whose hook failed is applied by the scheduled run (audited), a second run is a no-op, and another company is untouched", async () => {
+  const s = await setup(); const r = await s.submit(); await s.approveBy(r.reportId); const { r: res } = await s.run(); assert.equal(res.outcome, "close"); assert.equal((await s.get(r.reportId)).status, "queued");
+  const sch = createReconcileScheduler({ store: s.w.store, core: s.core, listTenants: async () => [T, "globex-inc"], auditStrict: async (e) => s.w.chain.append(e), audit: s.w.chain.sink, now: s.w.now });
+  const out = await sch.runOnce(); assert.deepEqual(out.results.map((x) => [x.tenantId, x.status]), [[T, "ok"], ["globex-inc", "ok"]]); assert.equal((await s.get(r.reportId)).status, "resolved");
+  assert.deepEqual((await s.types("reconcile_finished")).map((e) => [e.tenantId, e.data.applied]), [[T, 1], ["globex-inc", 0]]); assert.equal((await s.types("reconcile_started")).length, 2);
+  await sch.runOnce(); assert.equal((await s.types("report_outcome")).length, 1, "applied exactly once");
 });

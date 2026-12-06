@@ -8,13 +8,14 @@
    3. creates the install and data directories and sets their ACL FIRST (inheritance removed; only SYSTEM + Administrators; no Users, no Everyone), then copies the files into them
    4. reads the ACL back and fails if anything else has access
    5. copies the owner-prepared config (platformUrl, tenantId, deviceId, PINNED public exec/release keys; it never contains a private key) and runs the agent's own self-test
-   6. optionally enrols AS SYSTEM (the device key is created in the SYSTEM account's key store, the same account that later runs the task) with a short-lived single-use token
+   6. optionally enrols AS SYSTEM (the device key is created in the SYSTEM account's key store, the same account that later runs the task). The token is NEVER a command-line argument: it comes in as a SecureString (or a hidden prompt),
+    is written to enroll.token inside the locked data directory, is read and WIPED (zero-overwrite + delete) by the Agent before it contacts the platform, and is wiped by this installer again in a finally block; if it cannot be removed the install fails loudly
    7. registers two scheduled tasks as SYSTEM: run-once every minute (no overlapping runs, 10 min limit) and a daily update check
  It never generates or contains production keys, never disables TLS validation, never bypasses the execution policy, and never deletes the old Endpoint Agent.
 #>
 param(
  [ValidateSet('plan','install','uninstall')][string]$Action='plan',
- [string]$AgentSource,[string]$ExpectedSha256,[string]$ConfigSource,[string]$EnrollmentToken,[switch]$Tpm,
+ [string]$AgentSource,[string]$ExpectedSha256,[string]$ConfigSource,[string]$ExpectedConfigSha256,[securestring]$EnrollmentTokenSecure,[switch]$PromptForToken,[switch]$Tpm,
  [string]$InstallDir,[string]$DataDir,[string]$TaskName='VeloDesk Device Agent',[switch]$RemoveData
 )
 $ErrorActionPreference='Stop'
@@ -33,11 +34,22 @@ function Test-VdSafeInstallPath([string]$Path){
  foreach($u in $UnsafeSegments){ if($p.IndexOf($u,[StringComparison]::OrdinalIgnoreCase) -ge 0){return 'user_writable_location'} }
  return $null
 }
-# ACL entries as @{sid=..;write=$true/$false}; safe = only the allowed SIDs may hold ANY right, and nothing may be granted to Users/Everyone/Authenticated Users
-function Test-VdAclSafe($Entries){
+# ACL entries as @{sid=..}; safe = only the allowed SIDs may hold ANY right, SYSTEM present, inheritance removed, owner is SYSTEM/Administrators/TrustedInstaller
+# (an owner can always rewrite the ACL, so a standard-user owner defeats a correct-looking ACL)
+function Test-VdAclSafe($Entries,[bool]$Protected=$true,[string]$OwnerSid=''){
  if($null -eq $Entries -or @($Entries).Count -eq 0){return 'empty_acl'}
  foreach($e in @($Entries)){ if($AllowedAclSids -cnotcontains [string]$e.sid){return "unexpected_principal:$($e.sid)"} }
  $hasSys=$false; foreach($e in @($Entries)){ if([string]$e.sid -ceq $SidSystem){$hasSys=$true} }; if(-not $hasSys){return 'system_missing'}
+ if(-not $Protected){return 'inheritance_not_removed'}
+ if($OwnerSid -and ($AllowedAclSids -cnotcontains $OwnerSid)){return "unexpected_owner:$OwnerSid"}
+ return $null
+}
+function Get-VdSourceVersion([byte[]]$Bytes){ $m=[regex]::Match((New-Object System.Text.UTF8Encoding($false)).GetString($Bytes),'(?m)^\$AgentVersion\s*=\s*(\d{1,9})\s*$'); if($m.Success){return [int]$m.Groups[1].Value}; return -1 }
+# never install an agent older than the highest version this machine ever ran (the Agent's own version floor) or than the one installed now
+function Test-VdVersionAllowed([int]$SourceVersion,[int]$Floor,[int]$Installed){
+ if($SourceVersion -lt 1){return 'source_has_no_version'}
+ if($SourceVersion -lt $Floor){return 'below_version_floor'}
+ if($Installed -gt 0 -and $SourceVersion -lt $Installed){return 'downgrade_refused'}
  return $null
 }
 function Get-VdTaskPlan([string]$Name,[string]$AgentPath,[string]$ConfigPath){
@@ -60,39 +72,72 @@ if($MyInvocation.InvocationName -eq '.'){return}   # dot-sourced by the tests: f
 
 # =========================== actions (Windows only; NOT verified on Windows) ===========================
 function Test-IsAdminNow{ ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) }
-function Get-Sha256HexOfFile([string]$P){ $h=[System.Security.Cryptography.SHA256]::Create(); try{ $s=[IO.File]::OpenRead($P); try{ return ([BitConverter]::ToString($h.ComputeHash($s))).Replace('-','').ToLowerInvariant() } finally{$s.Dispose()} } finally{$h.Dispose()} }
+function Get-Sha256HexOfBytes([byte[]]$B){ $h=[System.Security.Cryptography.SHA256]::Create(); try{ return ([BitConverter]::ToString($h.ComputeHash($B))).Replace('-','').ToLowerInvariant() } finally{$h.Dispose()} }
+function Get-FileBytesOnce([string]$P){ [System.IO.File]::ReadAllBytes($P) }   # read ONCE: the bytes that are hashed are the bytes that are written (no check-then-use gap on a source file someone else may modify)
+function Test-NoReparsePointInPath([string]$Path){   # a junction/symlink anywhere in the path could redirect the install to a place a user controls
+ $p=$Path.TrimEnd('\'); while($p -and $p.Length -gt 3){ if(Test-Path -LiteralPath $p){ $i=Get-Item -LiteralPath $p -Force; if(($i.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){return $false} }; $p=Split-Path -Parent $p }; return $true
+}
+function Assert-VdTreeAcl([string]$Dir){   # the directory AND everything already inside it
+ foreach($item in @(Get-Item -LiteralPath $Dir -Force)+@(Get-ChildItem -LiteralPath $Dir -Recurse -Force -ErrorAction Stop)){
+  if(($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw "reparse point inside $Dir`: $($item.FullName)"}
+  $acl=Get-Acl -LiteralPath $item.FullName; $entries=@(); foreach($r in $acl.Access){ if($r.AccessControlType -eq 'Allow'){ $entries+=@{sid=$r.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value} } }
+  $owner=$acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+  $bad=Test-VdAclSafe $entries ([bool]$acl.AreAccessRulesProtected) $owner; if($bad){throw "ACL check failed on $($item.FullName)`: $bad"}
+ }
+}
 function Set-VdLockedAcl([string]$Dir){
+ if(-not (Test-NoReparsePointInPath $Dir)){throw "reparse point in the path of $Dir"}
  New-Item -ItemType Directory -Force -Path $Dir | Out-Null
- & icacls.exe $Dir /inheritance:r /grant:r "*$($SidSystem):(OI)(CI)F" "*$($SidAdmins):(OI)(CI)F" | Out-Null; if($LASTEXITCODE -ne 0){throw "icacls failed on $Dir"}
- $acl=Get-Acl -LiteralPath $Dir; $entries=@(); foreach($r in $acl.Access){ if($r.AccessControlType -eq 'Allow'){ $entries+=@{sid=$r.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value} } }
- $bad=Test-VdAclSafe $entries; if($bad){throw "ACL check failed on $Dir`: $bad"}
+ & icacls.exe $Dir /setowner "*$SidAdmins" /T /C | Out-Null; if($LASTEXITCODE -ne 0){throw "icacls setowner failed on $Dir"}
+ & icacls.exe $Dir /inheritance:r /T /C | Out-Null; if($LASTEXITCODE -ne 0){throw "icacls inheritance failed on $Dir"}
+ & icacls.exe $Dir /grant:r "*$($SidSystem):(OI)(CI)F" "*$($SidAdmins):(OI)(CI)F" /T /C | Out-Null; if($LASTEXITCODE -ne 0){throw "icacls grant failed on $Dir"}
+ foreach($r in @((Get-Acl -LiteralPath $Dir).Access)){ $sid=$r.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value; if($AllowedAclSids -cnotcontains $sid){ & icacls.exe $Dir /remove:g "*$sid" /T /C | Out-Null } }   # leftovers from a pre-existing directory
+ Assert-VdTreeAcl $Dir
+}
+function Clear-SecretFile([string]$Path){
+ if(-not (Test-Path -LiteralPath $Path)){return}
+ $len=(Get-Item -LiteralPath $Path).Length; $fs=[System.IO.File]::Open($Path,[System.IO.FileMode]::Open,[System.IO.FileAccess]::Write,[System.IO.FileShare]::None); try{ $z=New-Object byte[] ([int][Math]::Max($len,1)); $fs.Write($z,0,$z.Length); $fs.Flush() } finally{ $fs.Dispose() }
+ Remove-Item -LiteralPath $Path -Force; if(Test-Path -LiteralPath $Path){throw 'the enrolment token file could not be removed'}
+}
+function Get-TokenPlain{
+ $ss=$EnrollmentTokenSecure; if($null -eq $ss -and $PromptForToken){ $ss=Read-Host -AsSecureString -Prompt 'Enrolment token' }; if($null -eq $ss){return $null}
+ $b=[Runtime.InteropServices.Marshal]::SecureStringToBSTR($ss); try{ return [Runtime.InteropServices.Marshal]::PtrToStringBSTR($b) } finally{ [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($b) }
 }
 $plan=Get-VdInstallPlan $InstallDir $DataDir $TaskName
 if(-not $plan.ok){ Write-Output ("refused: "+$plan.reason); exit 1 }
 if($Action -eq 'plan'){ $plan | ConvertTo-Json -Depth 8; exit 0 }
 if(-not (Test-IsAdminNow)){ Write-Output 'refused: run from an elevated session'; exit 1 }
 if($Action -eq 'uninstall'){
- foreach($t in @($TaskName,($TaskName+' Update'))){ try{ Unregister-ScheduledTask -TaskName $t -Confirm:$false -ErrorAction Stop }catch{} }
+ foreach($t in @($TaskName,($TaskName+' Update'),($TaskName+' Enroll'))){ try{ Unregister-ScheduledTask -TaskName $t -Confirm:$false -ErrorAction Stop }catch{} }
  if($RemoveData){ foreach($d in @($plan.installDir,$plan.dataDir)){ if(Test-Path -LiteralPath $d){ Remove-Item -LiteralPath $d -Recurse -Force } } }
  Write-Output 'uninstalled (the device key and the old Endpoint Agent are left untouched)'; exit 0
 }
 # ---- install ----
 if(-not $AgentSource -or -not (Test-Path -LiteralPath $AgentSource)){Write-Output 'refused: -AgentSource missing'; exit 1}
 if($ExpectedSha256 -cnotmatch '^[0-9a-f]{64}$'){Write-Output 'refused: -ExpectedSha256 (64 lowercase hex) is required'; exit 1}
-if((Get-Sha256HexOfFile $AgentSource) -cne $ExpectedSha256){Write-Output 'refused: agent hash does not match'; exit 1}
 if(-not $ConfigSource -or -not (Test-Path -LiteralPath $ConfigSource)){Write-Output 'refused: -ConfigSource missing'; exit 1}
+if($ExpectedConfigSha256 -cnotmatch '^[0-9a-f]{64}$'){Write-Output 'refused: -ExpectedConfigSha256 (64 lowercase hex) is required: the config carries the pinned keys, it is the root of trust'; exit 1}
+$agentBytes=Get-FileBytesOnce $AgentSource; if((Get-Sha256HexOfBytes $agentBytes) -cne $ExpectedSha256){Write-Output 'refused: agent hash does not match'; exit 1}
+$cfgBytes=Get-FileBytesOnce $ConfigSource; if((Get-Sha256HexOfBytes $cfgBytes) -cne $ExpectedConfigSha256){Write-Output 'refused: config hash does not match'; exit 1}
+$floor=0; $ff=$plan.dataDir.TrimEnd('\')+'\version-floor.txt'; if(Test-Path -LiteralPath $ff){ $l=[string](Get-Content -LiteralPath $ff -TotalCount 1); if($l -match '^\d{1,9}$'){$floor=[int]$l} }
+$installed=0; if(Test-Path -LiteralPath $plan.agentPath){ $installed=Get-VdSourceVersion (Get-FileBytesOnce $plan.agentPath) }
+$vp=Test-VdVersionAllowed (Get-VdSourceVersion $agentBytes) $floor $installed; if($vp){Write-Output "refused: $vp"; exit 1}
+$ps="$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"; $tokenFile=$plan.dataDir.TrimEnd('\')+'\enroll.token'; $bak=$plan.installDir.TrimEnd('\')+'\.install-backup'; $hadAgent=Test-Path -LiteralPath $plan.agentPath; $hadCfg=Test-Path -LiteralPath $plan.configPath
 try{
  Set-VdLockedAcl $plan.installDir; Set-VdLockedAcl $plan.dataDir          # ACL first, files after: there is never a window where the files are writable by others
- Copy-Item -LiteralPath $AgentSource -Destination $plan.agentPath -Force
- if((Get-Sha256HexOfFile $plan.agentPath) -cne $ExpectedSha256){throw 'copied agent hash differs'}
- Copy-Item -LiteralPath $ConfigSource -Destination $plan.configPath -Force
- $ps="$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+ New-Item -ItemType Directory -Force -Path $bak | Out-Null   # rollback copy of what is installed now (inside the locked directory)
+ if($hadAgent){ Copy-Item -LiteralPath $plan.agentPath -Destination ($bak+'\agent.ps1') -Force }; if($hadCfg){ Copy-Item -LiteralPath $plan.configPath -Destination ($bak+'\agent.json') -Force }
+ [System.IO.File]::WriteAllBytes($plan.agentPath,$agentBytes); if((Get-Sha256HexOfBytes ([System.IO.File]::ReadAllBytes($plan.agentPath))) -cne $ExpectedSha256){throw 'written agent hash differs'}
+ [System.IO.File]::WriteAllBytes($plan.configPath,$cfgBytes); if((Get-Sha256HexOfBytes ([System.IO.File]::ReadAllBytes($plan.configPath))) -cne $ExpectedConfigSha256){throw 'written config hash differs'}
+ Assert-VdTreeAcl $plan.installDir; Assert-VdTreeAcl $plan.dataDir
  & $ps -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File $plan.agentPath -Mode self-test -ConfigPath $plan.configPath | Out-Null; if($LASTEXITCODE -ne 0){throw 'agent self-test failed (config or pinned keys invalid)'}
- if($EnrollmentToken){
-  # enrol AS SYSTEM so the key lives in the account that runs the task; a one-shot task, removed at once. The token is single-use and short-lived; it is visible to local administrators only while that task exists.
-  $enrollArgs="-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File `"$($plan.agentPath)`" -Mode enroll -ConfigPath `"$($plan.configPath)`" -EnrollmentToken $EnrollmentToken"+$(if($Tpm){' -Tpm'}else{''})
-  $a=New-ScheduledTaskAction -Execute $ps -Argument $enrollArgs; $p=New-ScheduledTaskPrincipal -UserId $SidSystem -RunLevel Highest; $tn=$TaskName+' Enroll'
-  try{ Register-ScheduledTask -TaskName $tn -Action $a -Principal $p -Force | Out-Null; Start-ScheduledTask -TaskName $tn; $w=0; while((Get-ScheduledTask -TaskName $tn).State -eq 'Running' -and $w -lt 60){Start-Sleep -Seconds 1;$w++}; $info=Get-ScheduledTaskInfo -TaskName $tn; if($info.LastTaskResult -ne 0){throw "enrolment failed (task result $($info.LastTaskResult))"} } finally{ try{Unregister-ScheduledTask -TaskName $tn -Confirm:$false -ErrorAction SilentlyContinue}catch{} }
+ $plain=Get-TokenPlain
+ if($plain){
+  if($plain -cnotmatch '^[A-Za-z0-9_-]{43}$'){throw 'the enrolment token has an invalid format'}
+  [System.IO.File]::WriteAllBytes($tokenFile,[System.Text.Encoding]::ASCII.GetBytes($plain)); $plain=$null; Assert-VdTreeAcl $plan.dataDir
+  $a=New-ScheduledTaskAction -Execute $ps -Argument ("-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File `"$($plan.agentPath)`" -Mode enroll -ConfigPath `"$($plan.configPath)`""+$(if($Tpm){' -Tpm'}else{''}))   # NO token in the arguments
+  $p=New-ScheduledTaskPrincipal -UserId $SidSystem -RunLevel Highest; $tn=$TaskName+' Enroll'
+  try{ Register-ScheduledTask -TaskName $tn -Action $a -Principal $p -Force | Out-Null; Start-ScheduledTask -TaskName $tn; $w=0; while((Get-ScheduledTask -TaskName $tn).State -eq 'Running' -and $w -lt 60){Start-Sleep -Seconds 1;$w++}; $info=Get-ScheduledTaskInfo -TaskName $tn; if($info.LastTaskResult -ne 0){throw "enrolment failed (task result $($info.LastTaskResult))"} } finally{ try{Unregister-ScheduledTask -TaskName $tn -Confirm:$false -ErrorAction SilentlyContinue}catch{}; Clear-SecretFile $tokenFile }
  }
  foreach($t in $plan.tasks){
   $a=New-ScheduledTaskAction -Execute $t.execute -Argument $t.arguments; $p=New-ScheduledTaskPrincipal -UserId $t.principal.sid -RunLevel Highest
@@ -100,8 +145,16 @@ try{
   $s=New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes $t.settings.executionTimeLimitMinutes) -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
   Register-ScheduledTask -TaskName $t.name -Action $a -Trigger $trg -Principal $p -Settings $s -Force | Out-Null
  }
+ Remove-Item -LiteralPath $bak -Recurse -Force -ErrorAction SilentlyContinue
  Write-Output 'installed'; exit 0
 }catch{
+ $msg=$_.Exception.Message
  foreach($t in @($TaskName,($TaskName+' Update'),($TaskName+' Enroll'))){ try{Unregister-ScheduledTask -TaskName $t -Confirm:$false -ErrorAction SilentlyContinue}catch{} }
- Write-Output ("install failed: "+$_.Exception.Message); exit 1
+ try{ Clear-SecretFile $tokenFile }catch{ $msg+=' | WARNING: the enrolment token file may still exist: '+$tokenFile }
+ try{   # roll back to what was installed before (or remove what this run created)
+  if($hadAgent -and (Test-Path -LiteralPath ($bak+'\agent.ps1'))){ Copy-Item -LiteralPath ($bak+'\agent.ps1') -Destination $plan.agentPath -Force } elseif(-not $hadAgent){ Remove-Item -LiteralPath $plan.agentPath -Force -ErrorAction SilentlyContinue }
+  if($hadCfg -and (Test-Path -LiteralPath ($bak+'\agent.json'))){ Copy-Item -LiteralPath ($bak+'\agent.json') -Destination $plan.configPath -Force } elseif(-not $hadCfg){ Remove-Item -LiteralPath $plan.configPath -Force -ErrorAction SilentlyContinue }
+  Remove-Item -LiteralPath $bak -Recurse -Force -ErrorAction SilentlyContinue
+ }catch{ $msg+=' | WARNING: rollback incomplete' }
+ Write-Output ("install failed: "+$msg); exit 1
 }

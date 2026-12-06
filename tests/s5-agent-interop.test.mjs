@@ -59,10 +59,36 @@ T("S5-I5 Agent configuration: http, unpinned or malformed keys, bad ids are refu
   const out = drive({ op: "config", cases: C.map(([c]) => c) }).results; C.forEach(([, want], i) => assert.equal(out[i].problem, want, JSON.stringify(want)));
 });
 
+T("S5-I8 update rollback: a failed health check restores the previous agent byte-for-byte (hash re-verified), keeps the floor raised so the same version is never retried, clears the pending marker; a throwing health check is a failure; a version number that disagrees with the file is refused", () => {
+  const d = tmp(), st = path.join(d, "state"), script = path.join(d, "agent.ps1"), old = "# old agent\n$AgentVersion=5\n"; fs.writeFileSync(script, old);
+  const v = (b, x = {}, h) => ({ bytesB64: Buffer.from(b).toString("base64"), health: h, manifest: { size: Buffer.byteLength(b), sha256: sha256Hex(Buffer.from(b)), version: 6, ...x } });
+  const nw = "# new agent\n$AgentVersion=6\n", lie = "# liar\n$AgentVersion=2\n";
+  const out = drive({ op: "install", dir: d, state: st, cases: [v(lie, {}, "pass"), v(nw, {}, "fail"), v(nw, {}, "throw"), v(nw, {}, "pass")] }).results;
+  assert.deepEqual(out.map((o) => o.reason), ["version_mismatch_in_file", "health_check_failed_rolled_back", "health_check_failed_rolled_back", "installed"]);
+  assert.equal(out[0].floor, 0, "refused before anything was written"); assert.equal(out[1].sha, sha256Hex(Buffer.from(old)), "old agent restored exactly"); assert.equal(out[1].floor, 6, "the failed version is never retried"); assert.equal(out[1].marker, null);
+  assert.equal(out[3].marker, "6 0"); assert.equal(fs.readFileSync(script, "utf8"), nw); assert.equal(fs.readFileSync(script + ".prev", "utf8"), old);
+});
+
+T("S5-I9 crash-loop gate: a new version that never completes a cycle is rolled back to .prev on the 4th start; no marker = nothing happens", () => {
+  const d = tmp(), st = path.join(d, "state"), script = path.join(d, "agent.ps1"); fs.mkdirSync(st); fs.writeFileSync(script, "# new\n"); fs.writeFileSync(script + ".prev", "# old\n"); fs.writeFileSync(path.join(st, "update-pending-health.txt"), "6 0\n");
+  const r = drive({ op: "gate", dir: d, state: st, times: 4 }); assert.deepEqual(r.results, ["counted", "counted", "counted", "rolled_back"]); assert.equal(r.scriptSha, sha256Hex(Buffer.from("# old\n"))); assert.equal(r.marker, false);
+  assert.deepEqual(drive({ op: "gate", dir: d, state: st, times: 1 }).results, ["none"]);
+  fs.writeFileSync(path.join(st, "update-pending-health.txt"), "garbage"); fs.writeFileSync(script, "# bad\n"); assert.deepEqual(drive({ op: "gate", dir: d, state: st, times: 1 }).results, ["rolled_back"], "an unreadable marker is treated as exhausted, not as healthy");
+});
+
+T("S5-I10 single instance: a second start while one is running is refused; the lock is free again after release", () => {
+  const r = drive({ op: "lock", dir: tmp() }); assert.deepEqual([r.first, r.second, r.afterRelease], [true, false, true]);
+});
+
+T("S5-I11 enrolment token: read from the protected file, file wiped BEFORE use (even for a bad token); file+parameter together is refused (and wiped); parameter only still works for manual use; nothing is returned when neither exists", () => {
+  const tok = crypto.randomBytes(32).toString("base64url"); const out = drive({ op: "token", dir: tmp(), cases: [{ file: tok }, { file: "bad" }, { file: tok, param: "other" }, { param: tok }, {}] }).results;
+  assert.deepEqual(out.map((o) => o.token), [tok, "bad", null, tok, ""]); assert.deepEqual(out.map((o) => o.fileLeft), [false, false, false, false, false]);
+});
+
 T("S5-I6 Install-VdUpdate: hash/size/syntax refusals leave the installed script untouched; a good install keeps .prev and raises the version floor", () => {
   const d = tmp(), st = path.join(d, "state"), script = path.join(d, "agent.ps1"), old = "# old agent\n"; fs.writeFileSync(script, old);
   const v = (b, x = {}) => ({ bytesB64: Buffer.from(b).toString("base64"), manifest: { size: Buffer.byteLength(b), sha256: sha256Hex(Buffer.from(b)), version: 6, ...x } });
-  const good = "# new agent\nWrite-Output 'ok'\n", bad = "function {{{ \n";
+  const good = "# new agent\n$AgentVersion=6\nWrite-Output 'ok'\n", bad = "$AgentVersion=6\nfunction {{{ \n";
   const out = drive({ op: "install", dir: d, state: st, bytesB64: Buffer.from(good).toString("base64"), cases: [v(good, { size: 3 }), v(good, { sha256: "0".repeat(64) }), v(bad), v(good)] }).results;
   assert.deepEqual(out.map((o) => o.reason), ["size_mismatch", "hash_mismatch", "syntax_error", "installed"]);
   assert.equal(out[2].floor, 0, "refused installs never raise the floor"); assert.equal(out[2].prev, false); assert.equal(out[3].floor, 6); assert.equal(out[3].prev, true);
