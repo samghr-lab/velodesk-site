@@ -14,6 +14,7 @@ const server = () => new Promise((r) => { const s = http.createServer((q, a) => 
   if (u === "/declared-huge") { a.writeHead(200, { "content-length": "999999999" }); return a.end("q"); }
   if (u === "/gzip") { a.writeHead(200, { "content-encoding": "gzip" }); return a.end(zlib.gzipSync("a".repeat(100_000))); }
   if (u === "/redirect") { a.writeHead(302, { location: "http://127.0.0.1:1/evil" }); return a.end(); }
+  if (u.startsWith("/errn/")) { a.writeHead(500); return a.end("e".repeat(Number(u.split("/")[2]))); }
   if (u === "/err-huge") { a.writeHead(500); return a.end("e".repeat(400_000)); }
   if (u === "/drip") { a.writeHead(200); const t = setInterval(() => a.write("d"), 100); a.on("close", () => clearInterval(t)); return; }
   if (u === "/badutf8") { a.writeHead(200); return a.end(Buffer.from([0xc3, 0x28])); }
@@ -26,7 +27,17 @@ T("S5-H5 bounded response: at-cap ok, cap+1 refused; a chunked endless stream is
     const by = (i) => { const x = [r[i].status, r[i].reason]; if (r[i].detail) x.push(r[i].detail); return x; };
     assert.deepEqual(by(0), [200, null]); assert.equal(r[0].len, 11); assert.deepEqual(by(1), [200, null]); assert.equal(r[1].len, 65536); assert.deepEqual(by(2), [200, "too_large"]); assert.deepEqual(by(3), [200, "too_large"]);
     assert.ok(sent.n < 40_000_000, `server was not read to the end of an endless stream (sent ${sent.n})`); assert.deepEqual(by(4), [200, null]); assert.deepEqual(by(5), [200, "too_large"]); assert.deepEqual(by(6), [200, "encoded_response"]); assert.deepEqual(by(7), [302, null]); assert.equal(r[7].len, 0, "redirect body empty and never followed");
-    assert.deepEqual(by(8), [500, "too_large"], "raw: " + JSON.stringify(r[8])); assert.equal(by(9)[1], "deadline"); assert.ok(r[9].ms < 20_000, "deadline respected: " + r[9].ms); assert.deepEqual(by(10), [200, "bad_encoding"]); assert.deepEqual(by(11), [404, null]);
+    assert.ok((r[8].status === 500 && r[8].reason === "too_large") || (r[8].status === 0 && r[8].reason === "network"), "oversized error body: capped (500/too_large) or, on .NET Framework, aborted fail-closed (0/network) - never read in full. raw: " + JSON.stringify(r[8])); assert.equal(by(9)[1], "deadline"); assert.ok(r[9].ms < 20_000, "deadline respected: " + r[9].ms); assert.deepEqual(by(10), [200, "bad_encoding"]); assert.deepEqual(by(11), [404, null]);
+  } finally { s.closeAllConnections?.(); s.close(); }
+});
+
+T("S5-H8 error bodies by size: up to the cap the status and text are delivered; above it the result is capped or fail-closed (evidence per size is in the assertion message)", async () => {
+  const s = await server(), base = "http://127.0.0.1:" + s.address().port, sizes = [100, 65536, 65537, 70000, 150000, 400000];
+  try {
+    const r = (await driveAsync({ op: "http", cases: sizes.map((n) => ({ url: base + "/errn/" + n, body: "{}", cap: 65536, deadlineMs: 60000 })) })).results, ev = r.map((x, i) => sizes[i] + ":" + x.status + "/" + x.reason).join(" ");
+    for (const i of [0, 1]) { assert.equal(r[i].status, 500, ev); assert.equal(r[i].reason, null, ev); assert.equal(r[i].len, sizes[i], ev); }
+    for (let i = 2; i < sizes.length; i++) assert.ok((r[i].status === 500 && r[i].reason === "too_large") || (r[i].status === 0 && r[i].reason === "network"), ev);
+    console.log("# H8 evidence " + ev);
   } finally { s.closeAllConnections?.(); s.close(); }
 });
 

@@ -44,8 +44,8 @@ if($SkipNodeTests){ Step 'W1-1' 'node tests on Windows PowerShell 5.1' { Blocked
 else{ Step 'W1-1' 'node tests (interop, installer, http) against Windows PowerShell 5.1' {
   $node=(Get-Command node -ErrorAction SilentlyContinue); if(-not $node){return (Blocked 'node not installed on the VM')}
   $env:VELODESK_PS_EXE=$PS51; Push-Location $in.repoRoot; try{ $o=& node --test tests/s5-agent-interop.test.mjs tests/s5-installer.test.mjs tests/s5-agent-http.test.mjs 2>&1 | Out-String }finally{Pop-Location}
-  $f=Save-Text 'phase1-tap.txt' $o; if($o -match '(?m)^not ok'){ $tapLines=@($o -split "`n"); $first=0; for($k=0;$k -lt $tapLines.Count;$k++){ if($tapLines[$k] -match '^not ok'){$first=$k;break} }; Write-Host ('   TAP not-ok block: '+(($tapLines[$first..([Math]::Min($first+60,$tapLines.Count-1))]) -join "`n   "))}; $p=[regex]::Match($o,'# pass (\d+)').Groups[1].Value; $fl=[regex]::Match($o,'# fail (\d+)').Groups[1].Value; $sk=[regex]::Match($o,'# skipped (\d+)').Groups[1].Value
-  if($fl -eq '0' -and $sk -eq '0' -and [int]$p -ge 23){ Pass "pass=$p fail=$fl skipped=$sk ($f)" } else { Fail "pass=$p fail=$fl skipped=$sk ($f): read the failing subtests" } } }
+  $f=Save-Text 'phase1-tap.txt' $o; foreach($ln in @($o -split "`n" | Where-Object { $_ -match 'H8 evidence' })){ Write-Host ('   '+$ln.Trim()) };  if($o -match '(?m)^not ok'){ $tapLines=@($o -split "`n"); $first=0; for($k=0;$k -lt $tapLines.Count;$k++){ if($tapLines[$k] -match '^not ok'){$first=$k;break} }; Write-Host ('   TAP not-ok block: '+(($tapLines[$first..([Math]::Min($first+60,$tapLines.Count-1))]) -join "`n   "))}; $p=[regex]::Match($o,'# pass (\d+)').Groups[1].Value; $fl=[regex]::Match($o,'# fail (\d+)').Groups[1].Value; $sk=[regex]::Match($o,'# skipped (\d+)').Groups[1].Value
+  if($fl -eq '0' -and $sk -eq '0' -and [int]$p -ge 24){ Pass "pass=$p fail=$fl skipped=$sk ($f)" } else { Fail "pass=$p fail=$fl skipped=$sk ($f): read the failing subtests" } } }
 
 # ---------------- phase 2 ----------------
 Step 'W2-1' 'execution policy list (a MachinePolicy/UserPolicy of AllSigned/Restricted blocks the unsigned agent)' {
