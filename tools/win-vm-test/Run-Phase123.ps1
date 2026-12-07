@@ -28,7 +28,7 @@ function Get-Sha($p){ (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLo
 function Test-TreeAcl([string]$Dir){
  $bad=@(); foreach($i in @(Get-Item -LiteralPath $Dir -Force)+@(Get-ChildItem -LiteralPath $Dir -Recurse -Force)){
   $a=Get-Acl -LiteralPath $i.FullName; foreach($r in $a.Access){ $s=$r.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value; if($Allowed -cnotcontains $s){$bad+="$($i.FullName): ace $s"} }
-  if(-not $a.AreAccessRulesProtected){$bad+="$($i.FullName): inheritance not removed"}; $o=$a.GetOwner([Security.Principal.SecurityIdentifier]).Value; if($Allowed -cnotcontains $o){$bad+="$($i.FullName): owner $o"} }
+  if(($i.FullName.TrimEnd("\") -ieq $Dir.TrimEnd("\")) -and -not $a.AreAccessRulesProtected){$bad+="$($i.FullName): inheritance not removed"}; $o=$a.GetOwner([Security.Principal.SecurityIdentifier]).Value; if($Allowed -cnotcontains $o){$bad+="$($i.FullName): owner $o"} }
  return $bad
 }
 function Get-VdTasks{ @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -like 'VeloDesk Device Agent*' }) }

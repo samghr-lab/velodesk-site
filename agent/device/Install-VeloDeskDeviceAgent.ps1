@@ -95,6 +95,7 @@ function Set-VdLockedAcl([string]$Dir){
  & icacls.exe $Dir /setowner "*$SidAdmins" /T /C | Out-Null; if($LASTEXITCODE -ne 0){throw "icacls setowner failed on $Dir"}
  & icacls.exe $Dir /grant:r "*$($SidSystem):(OI)(CI)F" "*$($SidAdmins):(OI)(CI)F" /T /C | Out-Null; if($LASTEXITCODE -ne 0){throw "icacls grant failed on $Dir"}   # explicit grants FIRST: removing inheritance first leaves an empty DACL (even Administrators then get Access denied)
  & icacls.exe $Dir /inheritance:r /T /C | Out-Null; if($LASTEXITCODE -ne 0){throw "icacls inheritance failed on $Dir"}
+ & icacls.exe $Dir /grant:r "*$($SidSystem):(OI)(CI)F" "*$($SidAdmins):(OI)(CI)F" /T /C | Out-Null; if($LASTEXITCODE -ne 0){throw "icacls second grant failed on $Dir"}   # files that existed with only INHERITED ACEs lose them when inheritance is removed: grant again so none is left with an empty DACL
  foreach($r in @((Get-Acl -LiteralPath $Dir).Access)){ $sid=$r.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value; if($AllowedAclSids -cnotcontains $sid){ & icacls.exe $Dir /remove:g "*$sid" /T /C | Out-Null } }   # leftovers from a pre-existing directory
  Assert-VdTreeAcl $Dir
 }

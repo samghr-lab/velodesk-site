@@ -390,7 +390,7 @@ function Send-VdHttp([string]$Url,[string]$Body,$Headers,[int]$MaxBytes=65536,[i
   $req.AutomaticDecompression=[System.Net.DecompressionMethods]::None; $req.ContentLength=$bodyBytes.Length
   foreach($k in @($Headers.Keys)){ $req.Headers[[string]$k]=[string]$Headers[$k] }
   try{ $rs=$req.GetRequestStream(); try{ $rs.Write($bodyBytes,0,$bodyBytes.Length) } finally{ $rs.Dispose() }; $resp=$req.GetResponse() }
-  catch [System.Net.WebException]{ $resp=$_.Exception.Response; if($null -eq $resp){ $out.reason='network'; $out.detail=('WebException/'+[string]$_.Exception.Status+': '+$_.Exception.Message); return $out } }   # a non-2xx status arrives as an exception WITH a response: it is read under the same cap
+  catch [System.Net.WebException]{ $resp=$_.Exception.Response; if($null -eq $resp){ $out.reason='network'; $out.detail=('WebException/'+[string]$_.Exception.Status+': '+$_.Exception.Message+' inner='+[string]$_.Exception.InnerException.Message); return $out } }   # a non-2xx status arrives as an exception WITH a response: it is read under the same cap
   $out.status=[int]$resp.StatusCode
   if(-not [string]::IsNullOrEmpty([string]$resp.Headers['Content-Encoding'])){ $out.reason='encoded_response'; return $out }
   if($resp.ContentLength -gt $MaxBytes){ $out.reason='too_large'; return $out }
