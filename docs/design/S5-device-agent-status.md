@@ -30,4 +30,31 @@
 - The platform exec key is the root of trust for approvals; its compromise allows forged execution requests (within the Agent's local allowlist: only dns/audio/update/printer, automatic only dns).
 - No staged rollout / kill switch per version beyond the version floor; no external audit checkpoint or rollback detection (S6 — not started).
 - AI gateway case state lives in memory and is not told the execution outcome.
-- Download size of updates is bounded by the signed manifest (≤ 2 MB) but the HTTP client has no separate response-size cap.
+- Measurement probes inherited from the old Agent core (`msftconnecttest`, `cloudflare trace`, 6 s timeout, boolean use) still use `Invoke-WebRequest` without a body cap; they are part of the byte-for-byte shared core and cannot be changed without modifying the old Agent. Platform calls are all bounded.
+
+## E. Final security review of bdfef54 — changes made (this commit)
+Findings in the reviewed code and what was done:
+1. **HTTP response size (was open):** all platform calls now use `Send-VdHttp`: chunked read aborted at a per-call cap (64 KiB API, 2.9 MB download = base64 of the 2 MiB release limit + envelope), overall deadline, no redirects, no automatic decompression and a `Content-Encoding` response refused, request body capped at 64 KiB, strict UTF-8. Non-2xx bodies are capped too. Tested against a local Node server through pwsh 7 (`s5-agent-http` H5–H7, including a mutation check that removing the cap makes H5 fail). Not tested on .NET Framework/PS 5.1 or over TLS (plan phases 1 and 5).
+2. **Crash-loop gate was ineffective (bug):** `-Mode self-test` cleared `update-pending-health.txt`, and the update's own health check runs self-test, so the marker was gone before any real cycle. Now only a completed platform round trip clears it; static test H7 forbids self-test from touching it.
+3. **Plain enrolment-token parameter on the Agent** (command-line leak path) removed: the token can only come from the protected `enroll.token`.
+4. **Installer install-path rule was too weak:** `C:\Tools\...` passed, but a standard user usually can create/delete entries in the parent and could swap the directory. Paths must now be strictly inside Program Files / Program Files (x86) / ProgramData (N1).
+5. **Installer failure path removed tasks of a previous working install:** now only tasks created by the failing run are removed (N9).
+6. **Task repetition without duration** is rejected by Windows PowerShell 5.1 in some builds: explicit 3650-day duration added (N9; unverified on Windows).
+7. **Scheduler:** a timed-out `reconcile` cannot be cancelled and may still be running; its lease was released (overlap possible). Now the lease is kept until it expires (leaseMs 5 min > runTimeoutMs 4 min) (R3). Residual: a reconcile that outlives the lease can overlap the next run; it is idempotent (outcome apply is CAS + `markApplied`), so the effect is duplicate work, not duplicate repairs.
+8. Reviewed and unchanged: lease CAS/takeover, per-company isolation, strict audit before/after each run, fail-closed on audit failure (skip), back-off; trust boundaries: the Agent trusts only pinned exec/release keys from the ACL-locked config, verifies device/company/run/expiry itself, applies its own allowlist (dns/audio/update/printer; automatic only dns) and never executes text from the platform.
+
+## F. Authenticode — decision
+- **Is not a trust mechanism here.** Release integrity and authenticity come from the pinned release key (P-256 signature over hash+size+version) plus the owner's SHA-256 at install. Authenticode adds nothing to that chain and does not replace it.
+- **Required BEFORE PRODUCTION / managed devices**, and before any pilot on a machine where AllSigned policy (GPO) or App Control/WDAC script enforcement is active. Per Microsoft's App Control documentation, scripts the policy does not approve are blocked or run in ConstrainedLanguage mode, which limits `New-Object` to allowed types and blocks method calls on unapproved types — the Agent's `ECDsa`/CNG/HTTP code would not run. EDR reputation is a second reason.
+- **NOT required for the first lab pilot** on a disposable Windows 11 VM where W2-1/W2-2 of the test plan pass (no GPO policy, FullLanguage), because the installer/tasks use `-ExecutionPolicy RemoteSigned` on a locally written file (no Mark-of-the-Web).
+- Consequences when signing: hash/manifest are computed on the signed bytes; the update path does not verify Authenticode itself (if a device enforces AllSigned and a release is unsigned, the health check fails and the update rolls back, which is the desired outcome). The execution-policy precedence/default claims are from general knowledge and from the Microsoft App Control page; `about_execution_policies` could not be fetched during this review, so test W2-1 reads the real policy on the machine instead of assuming.
+- Open: no code-signing certificate exists; choosing a CA/HSM-backed signing process is an owner decision.
+
+## G. What can be tested where
+| Area | Linux (pwsh 7 / Node) — done | Windows 11 + PS 5.1 — required |
+|---|---|---|
+| Signature/policy/config/release verdicts, Node↔PS agreement | yes (I1–I5) | re-run unchanged with `VELODESK_PS_EXE` (plan phase 1) |
+| Update swap, rollback, health gate, lock, token wipe, HTTP caps | logic with `File.Replace` on ext4 | NTFS semantics, running-file replace, AV/EDR, .NET Framework HTTP stack |
+| Installer path/ACL/version rules | pure functions | `icacls`, owner, inheritance, reparse points, real ACL read-back |
+| Scheduler / orders / core integration | yes (memory store, fake clock) | n/a (server side); needs real store (Blobs) and a real trigger in S8/S9 |
+| Task Scheduler, SYSTEM context, CNG/TPM, restore point, services, admin, real fixes, TLS | no | yes (plan phases 3–7) |

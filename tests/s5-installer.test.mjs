@@ -1,15 +1,15 @@
 /* S5: installer / ACL / Task Scheduler PLAN. Logic only, under PowerShell 7 on Linux. The Windows actions (icacls, Register-ScheduledTask, running as SYSTEM) were NOT executed on Windows. */
 import test from "node:test"; import assert from "node:assert/strict"; import fs from "node:fs"; import os from "node:os"; import path from "node:path"; import { spawnSync } from "node:child_process"; import { fileURLToPath } from "node:url";
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url))), DRV = path.join(ROOT, "agent/device/tests/Drive-Installer.ps1"), INST = path.join(ROOT, "agent/device/Install-VeloDeskDeviceAgent.ps1");
-const PWSH = (() => { for (const c of ["pwsh", "/tmp/pwsh/pwsh"]) { const r = spawnSync(c, ["-NoProfile", "-Command", "$PSVersionTable.PSVersion.Major"], { encoding: "utf8" }); if (r.status === 0 && Number(r.stdout.trim()) >= 7) return c; } return null; })();
+import { PWSH } from "./helpers/ps-host.mjs";
 if (!PWSH && process.env.VELODESK_REQUIRE_PWSH) throw new Error("VELODESK_REQUIRE_PWSH is set but pwsh 7 was not found");
 const T = (n, fn) => test(n, { skip: PWSH ? false : "pwsh 7 not available: installer logic NOT verified" }, fn);
 function drive(c) { const d = fs.mkdtempSync(path.join(os.tmpdir(), "vd-inst-")), f = path.join(d, "c.json"); fs.writeFileSync(f, JSON.stringify(c)); const r = spawnSync(PWSH, ["-NoProfile", "-File", DRV, "-CasePath", f], { encoding: "utf8", env: { ...process.env, DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: "1" } }); assert.equal(r.status, 0, r.stderr + r.stdout); return JSON.parse(r.stdout); }
 const SYS = "S-1-5-18", ADM = "S-1-5-32-544";
 
 T("S5-N1 install paths: only absolute local non-user-writable paths are accepted (a SYSTEM task must never run a script a standard user can replace)", () => {
-  const good = ["C:\\Program Files\\VeloDesk\\DeviceAgent", "C:\\ProgramData\\VeloDesk\\device", "D:\\Tools\\VeloDesk"];
-  const bad = ["", "relative\\dir", "C:\\Users\\bob\\agent", "C:\\Users\\Public\\x", "C:\\Windows\\Temp\\agent", "C:\\Data\\..\\Users\\x", "\\\\server\\share\\agent", "C:\\ProgramData\\Foo\\AppData\\x", "C:\\Program Files\\a|b", "C:\\Users", "/home/x"];
+  const good = ["C:\\Program Files\\VeloDesk\\DeviceAgent", "C:\\ProgramData\\VeloDesk\\device", "C:\\Program Files (x86)\\VeloDesk"];
+  const bad = ["D:\\Tools\\VeloDesk", "C:\\Tools\\VeloDesk", "C:\\Program Files", "C:\\ProgramData", "C:\\Program Files Evil\\x", "C:\\Windows\\System32\\x", "", "relative\\dir", "C:\\Users\\bob\\agent", "C:\\Users\\Public\\x", "C:\\Windows\\Temp\\agent", "C:\\Data\\..\\Users\\x", "\\\\server\\share\\agent", "C:\\ProgramData\\Foo\\AppData\\x", "C:\\Program Files\\a|b", "C:\\Users", "/home/x"];
   const r = drive({ op: "paths", paths: [...good, ...bad] }).results; good.forEach((p, i) => assert.equal(r[i].problem, null, p)); bad.forEach((p, i) => assert.notEqual(r[good.length + i].problem, null, JSON.stringify(p)));
 });
 
@@ -57,5 +57,10 @@ test("S5-N7 static (installer): the enrolment token is never a command-line argu
 test("S5-N8 static (agent): update uses File.Replace + health check + rollback, floor raised before the swap, token read from a protected file and wiped, single-instance lock in both modes, no token parameter use in the installer's tasks", () => {
   const a = fs.readFileSync(path.join(ROOT, "agent/device/VeloDesk-DeviceAgent.ps1"), "utf8");
   assert.match(a, /\[System\.IO\.File\]::Replace\(\$stage,\$ScriptPath,\$prev,\$true\)/); assert.ok(a.search(/version-floor\.txt'\) -Value/) < a.search(/File\]::Replace/), "floor before swap"); assert.match(a, /health_check_failed_rolled_back/); assert.match(a, /rollback_failed/);
-  assert.match(a, /Get-VdEnrollmentToken \$StateDir \$EnrollmentToken/); assert.match(a, /Enter-VdLock \$StateDir 30000/); assert.match(a, /Enter-VdLock \$StateDir 0/); assert.match(a, /Invoke-VdHealthGate \$dir \$ScriptPath/); assert.match(a, /Clear-VdPendingHealth \$dir/);
+  assert.match(a, /Get-VdEnrollmentToken \$StateDir ''/); assert.match(a, /Enter-VdLock \$StateDir 30000/); assert.match(a, /Enter-VdLock \$StateDir 0/); assert.match(a, /Invoke-VdHealthGate \$dir \$ScriptPath/); assert.match(a, /Clear-VdPendingHealth \$dir/);
+});
+
+test("S5-N9 static (installer): repetition has an explicit duration (PS 5.1 needs it); a failed upgrade removes only tasks THIS run created", () => {
+  const s = fs.readFileSync(INST, "utf8"); assert.match(s, /-RepetitionInterval \(New-TimeSpan -Minutes \$t\.trigger\.everyMinutes\) -RepetitionDuration/);
+  assert.ok(s.search(/\$preTasks=@\(\)/) < s.search(/Set-VdLockedAcl \$plan\.installDir/), "pre-existing tasks are recorded before anything changes"); assert.match(s, /if\(\$preTasks -contains \$t\)\{continue\}/);
 });

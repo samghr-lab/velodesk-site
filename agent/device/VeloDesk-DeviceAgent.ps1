@@ -16,7 +16,7 @@
  Local hard limits (defence in depth, independent of what the platform asks): only dns, audio, update, printer can run; only dns may run as category 'automatic'; fixes that need a signed-in user (slow, explorer),
  sensitive or long ones (network, sfc) are refused; there is no restore-point override and no free-form command.
 #>
-param([ValidateSet('enroll','run-once','update','self-test')][string]$Mode='run-once',[string]$ConfigPath,[string]$EnrollmentToken,[switch]$Tpm,[string]$KeyName='VeloDesk-Device-P256')
+param([ValidateSet('enroll','run-once','update','self-test')][string]$Mode='run-once',[string]$ConfigPath,[switch]$Tpm,[string]$KeyName='VeloDesk-Device-P256')
 $ErrorActionPreference='Continue'
 
 # >>> SHARED-CORE (copied byte-for-byte from agent/endpoint/VeloDesk-EndpointAgent.ps1 by tools/build-device-agent.mjs; do not edit by hand; a test fails on drift) >>>
@@ -376,13 +376,38 @@ function Get-VdAuthHeaders([string]$Method,[string]$Path,[string]$Body,$Key,[str
  $sig=$Key.SignData((Get-VdUtf8 $str),[System.Security.Cryptography.HashAlgorithmName]::SHA256)
  return @{'x-vd-device'=$DeviceId;'x-vd-ts'=$ts;'x-vd-nonce'=$Nonce;'x-vd-sig'=(ConvertTo-B64Url $sig)}
 }
-function Invoke-VdApi($Cfg,$Key,[string]$Path,$BodyObj){
+# Bounded HTTP: the response is read in chunks and ABORTED the moment it exceeds the cap (Content-Length is only a hint: chunked or lying servers are cut at the cap too),
+# there is an overall deadline against slow-drip responses, no redirects, no automatic decompression (a Content-Encoding response is refused: no decompression bombs), the request body is capped, and the body must be strict UTF-8.
+$MaxApiBytes=65536; $MaxDownloadBytes=2900000   # download = base64 of the 2 MiB release limit (2796204 chars) + JSON envelope
+function Send-VdHttp([string]$Url,[string]$Body,$Headers,[int]$MaxBytes=65536,[int]$DeadlineMs=60000){
+ $out=@{status=0;text=$null;reason=$null}
  try{[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12}catch{}
+ $bodyBytes=(New-Object System.Text.UTF8Encoding($false)).GetBytes($Body); if($bodyBytes.Length -gt 65536){$out.reason='request_too_large';return $out}
+ $req=$null; $resp=$null
+ try{
+  $req=[System.Net.HttpWebRequest][System.Net.WebRequest]::Create($Url)
+  $req.Method='POST'; $req.ContentType='application/json'; $req.AllowAutoRedirect=$false; $req.Timeout=30000; $req.ReadWriteTimeout=30000; $req.KeepAlive=$false
+  $req.AutomaticDecompression=[System.Net.DecompressionMethods]::None; $req.ContentLength=$bodyBytes.Length
+  foreach($k in @($Headers.Keys)){ $req.Headers[[string]$k]=[string]$Headers[$k] }
+  try{ $rs=$req.GetRequestStream(); try{ $rs.Write($bodyBytes,0,$bodyBytes.Length) } finally{ $rs.Dispose() }; $resp=$req.GetResponse() }
+  catch [System.Net.WebException]{ $resp=$_.Exception.Response; if($null -eq $resp){ $out.reason='network'; return $out } }   # a non-2xx status arrives as an exception WITH a response: it is read under the same cap
+  $out.status=[int]$resp.StatusCode
+  if(-not [string]::IsNullOrEmpty([string]$resp.Headers['Content-Encoding'])){ $out.reason='encoded_response'; return $out }
+  if($resp.ContentLength -gt $MaxBytes){ $out.reason='too_large'; return $out }
+  $ms=New-Object System.IO.MemoryStream; $buf=New-Object byte[] 8192; $sw=[Diagnostics.Stopwatch]::StartNew(); $st=$resp.GetResponseStream()
+  try{ while($true){ if($sw.ElapsedMilliseconds -gt $DeadlineMs){$out.reason='deadline';return $out}; $n=$st.Read($buf,0,$buf.Length); if($n -le 0){break}; if($ms.Length+$n -gt $MaxBytes){$out.reason='too_large';return $out}; $ms.Write($buf,0,$n) } }
+  catch{ $out.reason='network'; return $out } finally{ $st.Dispose() }
+  try{ $out.text=(New-Object System.Text.UTF8Encoding($false,$true)).GetString($ms.ToArray()) }catch{ $out.reason='bad_encoding' }
+  return $out
+ }catch{ if(-not $out.reason){$out.reason='network'}; return $out }
+ finally{ if($null -ne $req){ try{$req.Abort()}catch{} }; if($null -ne $resp){ try{$resp.Dispose()}catch{} } }   # Abort first: an over-large body is not drained
+}
+function Invoke-VdApi($Cfg,$Key,[string]$Path,$BodyObj,[int]$MaxBytes=65536){
  $body=ConvertTo-Canonical $BodyObj; $h=Get-VdAuthHeaders 'POST' $Path $body $Key ([string]$Cfg.deviceId) (Get-VdUtcMs) $null
- try{ $r=Invoke-WebRequest -Uri (([string]$Cfg.platformUrl).TrimEnd('/')+$Path) -Method Post -Body $body -ContentType 'application/json' -Headers $h -UseBasicParsing -TimeoutSec 30 -MaximumRedirection 0 -ErrorAction Stop }
- catch{ $code=0; try{$code=[int]$_.Exception.Response.StatusCode}catch{}; return @{ok=$false;status=$code;json=$null} }
- try{ $j=$r.Content | ConvertFrom-Json }catch{ return @{ok=$false;status=[int]$r.StatusCode;json=$null} }
- return @{ok=($r.StatusCode -eq 200);status=[int]$r.StatusCode;json=$j}
+ $r=Send-VdHttp (([string]$Cfg.platformUrl).TrimEnd('/')+$Path) $body $h $MaxBytes 60000
+ if($r.reason -or $null -eq $r.text){ return @{ok=$false;status=[int]$r.status;json=$null;reason=$r.reason} }
+ try{ $j=$r.text | ConvertFrom-Json }catch{ return @{ok=$false;status=[int]$r.status;json=$null} }
+ return @{ok=($r.status -eq 200);status=[int]$r.status;json=$j}
 }
 
 # ---------- secure update: signed release manifest, pinned release key, monotonic version (no rollback), hash, syntax check, staged swap with a kept previous copy ----------
@@ -538,24 +563,24 @@ $StateDir=Split-Path -Parent $ConfigPath
 switch($Mode){
  'self-test'{
   $rc=Read-VdConfig $ConfigPath; $o=@{agentVersion=$AgentVersion;psVersion=[string]$PSVersionTable.PSVersion;config=$(if($rc.ok){'ok'}else{$rc.reason});admin=(IsAdmin);runnable=$AgentRunnable}
-  Write-Output (ConvertTo-Canonical $o); if(Test-Path -LiteralPath (Join-Path $StateDir 'update-pending-health.txt')){ if($rc.ok){Remove-Item -LiteralPath (Join-Path $StateDir 'update-pending-health.txt') -Force} }
+  Write-Output (ConvertTo-Canonical $o)   # NOT clearing update-pending-health here: only a completed platform round trip (Invoke-VdCycle) proves the new version healthy
   exit $(if($rc.ok){0}else{1})
  }
  'enroll'{
   $rc=Read-VdConfig $ConfigPath; if(-not $rc.ok){Write-Output "config: $($rc.reason)";exit 1}
-  $EnrollmentToken=Get-VdEnrollmentToken $StateDir $EnrollmentToken   # the token file (preferred) is wiped here, before the network is touched
+  $EnrollmentToken=Get-VdEnrollmentToken $StateDir ''   # the token comes ONLY from the protected file enroll.token (there is no token parameter); it is wiped here, before the network is touched
   if($EnrollmentToken -notmatch '^[A-Za-z0-9_-]{43}$'){Write-Output 'Enrolment needs a valid token (43 characters) in enroll.token from the company administrator.';exit 1}
   $key=Get-DeviceKey $KeyName ([bool]$Tpm)
   $body=ConvertTo-Canonical @{token=$EnrollmentToken;publicKeyPem=(Get-PublicKeyPem $key);keyStorage=$(if($Tpm){'tpm'}else{'software'});hostname=$env:COMPUTERNAME.ToLowerInvariant();osBuild=[string][Environment]::OSVersion.Version.Build}
-  try{[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12}catch{}
-  try{ $r=Invoke-WebRequest -Uri (([string]$rc.config.platformUrl).TrimEnd('/')+'/api/device/enroll') -Method Post -Body $body -ContentType 'application/json' -UseBasicParsing -TimeoutSec 30 -MaximumRedirection 0 -ErrorAction Stop; Write-Output $r.Content; exit 0 }catch{ Write-Output 'enrolment refused or unreachable'; exit 1 }
+  $er=Send-VdHttp (([string]$rc.config.platformUrl).TrimEnd('/')+'/api/device/enroll') $body @{} $MaxApiBytes 60000
+  if($er.status -eq 200 -and -not $er.reason){ Write-Output $er.text; exit 0 } else { Write-Output 'enrolment refused or unreachable'; exit 1 }
  }
  'update'{
   $lock=Enter-VdLock $StateDir 30000; if($null -eq $lock){Write-Output 'busy';exit 0}
   $rc=Read-VdConfig $ConfigPath; if(-not $rc.ok){Write-Output "config: $($rc.reason)";exit 1}; $cfg=$rc.config; $key=Get-DeviceKey $KeyName ([bool]$Tpm)
   $u=Invoke-VdApi $cfg $key '/api/device/update/check' @{currentVersion=$AgentVersion}; if(-not $u.ok -or $null -eq $u.json -or $null -eq $u.json.release){Write-Output 'no update';exit 0}
   $floor=Get-VdVersionFloor $StateDir; $v=Test-VdRelease $u.json.release $cfg $AgentVersion $floor (Get-VdUtcMs); if(-not $v.ok){Write-VdLog $StateDir "update refused: $($v.reason)"; Write-Output "update refused: $($v.reason)"; exit 1}
-  $d=Invoke-VdApi $cfg $key '/api/device/update/download' @{version=[int]$u.json.release.manifest.version}; if(-not $d.ok -or $null -eq $d.json -or $d.json.contentBase64 -isnot [string]){Write-Output 'download failed';exit 1}
+  $d=Invoke-VdApi $cfg $key '/api/device/update/download' @{version=[int]$u.json.release.manifest.version} $MaxDownloadBytes; if(-not $d.ok -or $null -eq $d.json -or $d.json.contentBase64 -isnot [string]){Write-Output 'download failed';exit 1}
   try{$bytes=[Convert]::FromBase64String([string]$d.json.contentBase64)}catch{Write-Output 'download corrupt';exit 1}
   $wantV=[int]$u.json.release.manifest.version; $cfgPath=$ConfigPath
   $health={ param($p) $o=(& (Get-Process -Id $PID).Path -NoProfile -NonInteractive -File $p -Mode self-test -ConfigPath $cfgPath 2>&1 | Out-String); return ($LASTEXITCODE -eq 0 -and $o -match ('"agentVersion":'+$wantV+'[,}]')) }

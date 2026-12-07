@@ -31,10 +31,11 @@ test("S5-R2 no overlap: two scheduler instances on the same store never run the 
   const g2 = gate(), D = mk({ reconcile: async () => { await g2.p; return { ok: true, applied: 0, requeued: 0, failed: 0 }; }, list: async () => ["acme-corp"] }); const p1 = D.s.runOnce(); await new Promise((r) => setTimeout(r, 10)); assert.equal((await D.s.runOnce()).skipped, "already_running_in_process"); g2.open(); await p1;
 });
 
-test("S5-R3 fail closed: audit sink down -> the company is NOT reconciled; the finish-audit failure is recorded, not hidden; a hung reconcile times out and frees the lease", async () => {
+test("S5-R3 fail closed: audit sink down -> the company is NOT reconciled; the finish-audit failure is recorded, not hidden; a hung reconcile times out and KEEPS its lease until it expires (no overlap with a run that cannot be cancelled)", async () => {
   const down = mk({ audit: async () => { throw new Error("down"); } }); const r = await down.s.runOnce(); assert.ok(r.results.every((x) => x.status === "audit_unavailable")); assert.equal(down.calls.length, 0); assert.equal(await down.store.get("sched/lease/acme-corp"), null);
   const flaky = mk({ audit: async (e) => { if (e.type === "reconcile_finished") throw new Error("down"); }, list: async () => ["acme-corp"] }); await flaky.s.runOnce(); assert.equal((await flaky.s.stateOf("acme-corp")).finishAudited, false); assert.ok(flaky.ev.some((e) => e.type === "reconcile_finish_not_audited"));
-  const hung = mk({ reconcile: () => new Promise(() => {}), list: async () => ["acme-corp"], opts: { runTimeoutMs: 30 } }); const h = await hung.s.runOnce(); assert.equal(h.results[0].status, "failed"); assert.equal(hung.log.find((e) => e.type === "reconcile_finished").error, "timeout"); assert.equal(await hung.store.get("sched/lease/acme-corp"), null);
+  const hung = mk({ reconcile: () => new Promise(() => {}), list: async () => ["acme-corp"], opts: { runTimeoutMs: 30 } }); const h = await hung.s.runOnce(); assert.equal(h.results[0].status, "failed"); assert.equal(hung.log.find((e) => e.type === "reconcile_finished").error, "timeout"); assert.ok(await hung.store.get("sched/lease/acme-corp"), "a hung reconcile may still be running: its lease is kept, not released");
+  hung.clock.t += 120_000; assert.equal((await hung.s.runOnce()).results[0].status, "busy", "back-off is over but the lease still protects against the hung run"); hung.clock.t += 5 * 60_000; assert.equal((await hung.s.runOnce()).results[0].status, "failed", "after the lease expired it is retried (and times out again)");
 });
 
 test("S5-R4 input hardening: bad tenant ids are skipped (never passed to reconcile); a failing or non-array tenant list is reported, not thrown; core refusals count as failure", async () => {

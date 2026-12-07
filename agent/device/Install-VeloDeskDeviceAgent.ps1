@@ -24,14 +24,18 @@ $AllowedAclSids=@($SidSystem,$SidAdmins,$SidTrustedInstaller)
 $UnsafeSegments=@('\Users\','\Temp\','\AppData\','\Downloads\','\Desktop\','\Public\','\Documents\')
 
 function Get-VdDefaultDirs{ $pf=$env:ProgramFiles; $pd=$env:ProgramData; if(-not $pf){$pf='C:\Program Files'}; if(-not $pd){$pd='C:\ProgramData'}; return @{install=($pf.TrimEnd('\')+'\VeloDesk\DeviceAgent');data=($pd.TrimEnd('\')+'\VeloDesk\device')} }
-# a path is acceptable only if it is absolute, has no traversal, is not UNC, and is not in a user-writable place
-function Test-VdSafeInstallPath([string]$Path){
+# a path is acceptable only if it is absolute, has no traversal, is not UNC, is not in a user-writable place AND is inside Program Files / Program Files (x86) / ProgramData.
+# (Elsewhere, e.g. C:\Tools, the PARENT directory usually lets standard users create and delete entries, so they could rename the install directory away and put their own in its place.)
+function Get-VdSafeRoots{ $r=@(); foreach($v in @($env:ProgramFiles,${env:ProgramFiles(x86)},$env:ProgramData)){ if($v){$r+=$v.TrimEnd('\')} }; if($r.Count -eq 0){ $r=@('C:\Program Files','C:\Program Files (x86)','C:\ProgramData') }; return $r }
+function Test-VdSafeInstallPath([string]$Path,$Roots=$null){
  if([string]::IsNullOrWhiteSpace($Path)){return 'empty_path'}
  if($Path -match '(^|[\\/])\.\.([\\/]|$)'){return 'path_traversal'}
  if($Path -match '^\\\\'){return 'unc_path'}
  if($Path -notmatch '^[A-Za-z]:\\[^<>"|?*]+$'){return 'not_an_absolute_local_path'}
  $p=($Path.TrimEnd('\')+'\')
  foreach($u in $UnsafeSegments){ if($p.IndexOf($u,[StringComparison]::OrdinalIgnoreCase) -ge 0){return 'user_writable_location'} }
+ if($null -eq $Roots){$Roots=Get-VdSafeRoots}; $inside=$false; foreach($r in @($Roots)){ $rr=([string]$r).TrimEnd('\')+'\'; if($p.Length -gt $rr.Length -and $p.StartsWith($rr,[StringComparison]::OrdinalIgnoreCase)){$inside=$true} }   # strictly BELOW a root, never the root itself
+ if(-not $inside){return 'outside_program_files_or_programdata'}
  return $null
 }
 # ACL entries as @{sid=..}; safe = only the allowed SIDs may hold ANY right, SYSTEM present, inheritance removed, owner is SYSTEM/Administrators/TrustedInstaller
@@ -122,6 +126,7 @@ $cfgBytes=Get-FileBytesOnce $ConfigSource; if((Get-Sha256HexOfBytes $cfgBytes) -
 $floor=0; $ff=$plan.dataDir.TrimEnd('\')+'\version-floor.txt'; if(Test-Path -LiteralPath $ff){ $l=[string](Get-Content -LiteralPath $ff -TotalCount 1); if($l -match '^\d{1,9}$'){$floor=[int]$l} }
 $installed=0; if(Test-Path -LiteralPath $plan.agentPath){ $installed=Get-VdSourceVersion (Get-FileBytesOnce $plan.agentPath) }
 $vp=Test-VdVersionAllowed (Get-VdSourceVersion $agentBytes) $floor $installed; if($vp){Write-Output "refused: $vp"; exit 1}
+$preTasks=@(); foreach($n in @($TaskName,($TaskName+' Update'))){ if(Get-ScheduledTask -TaskName $n -ErrorAction SilentlyContinue){$preTasks+=$n} }   # tasks of an earlier working install must survive a failed upgrade
 $ps="$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"; $tokenFile=$plan.dataDir.TrimEnd('\')+'\enroll.token'; $bak=$plan.installDir.TrimEnd('\')+'\.install-backup'; $hadAgent=Test-Path -LiteralPath $plan.agentPath; $hadCfg=Test-Path -LiteralPath $plan.configPath
 try{
  Set-VdLockedAcl $plan.installDir; Set-VdLockedAcl $plan.dataDir          # ACL first, files after: there is never a window where the files are writable by others
@@ -141,7 +146,7 @@ try{
  }
  foreach($t in $plan.tasks){
   $a=New-ScheduledTaskAction -Execute $t.execute -Argument $t.arguments; $p=New-ScheduledTaskPrincipal -UserId $t.principal.sid -RunLevel Highest
-  $trg=if($t.trigger.kind -eq 'repeat'){ New-ScheduledTaskTrigger -Once -At ([DateTime]::Now.AddMinutes(1)) -RepetitionInterval (New-TimeSpan -Minutes $t.trigger.everyMinutes) } else { New-ScheduledTaskTrigger -Daily -At $t.trigger.at }
+  $trg=if($t.trigger.kind -eq 'repeat'){ New-ScheduledTaskTrigger -Once -At ([DateTime]::Now.AddMinutes(1)) -RepetitionInterval (New-TimeSpan -Minutes $t.trigger.everyMinutes) -RepetitionDuration (New-TimeSpan -Days 3650) } else { New-ScheduledTaskTrigger -Daily -At $t.trigger.at }
   $s=New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes $t.settings.executionTimeLimitMinutes) -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
   Register-ScheduledTask -TaskName $t.name -Action $a -Trigger $trg -Principal $p -Settings $s -Force | Out-Null
  }
@@ -149,7 +154,7 @@ try{
  Write-Output 'installed'; exit 0
 }catch{
  $msg=$_.Exception.Message
- foreach($t in @($TaskName,($TaskName+' Update'),($TaskName+' Enroll'))){ try{Unregister-ScheduledTask -TaskName $t -Confirm:$false -ErrorAction SilentlyContinue}catch{} }
+ foreach($t in @($TaskName,($TaskName+' Update'),($TaskName+' Enroll'))){ if($preTasks -contains $t){continue}; try{Unregister-ScheduledTask -TaskName $t -Confirm:$false -ErrorAction SilentlyContinue}catch{} }   # only what THIS run created
  try{ Clear-SecretFile $tokenFile }catch{ $msg+=' | WARNING: the enrolment token file may still exist: '+$tokenFile }
  try{   # roll back to what was installed before (or remove what this run created)
   if($hadAgent -and (Test-Path -LiteralPath ($bak+'\agent.ps1'))){ Copy-Item -LiteralPath ($bak+'\agent.ps1') -Destination $plan.agentPath -Force } elseif(-not $hadAgent){ Remove-Item -LiteralPath $plan.agentPath -Force -ErrorAction SilentlyContinue }

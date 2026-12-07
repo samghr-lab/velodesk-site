@@ -5,7 +5,7 @@ import { newDeviceKey } from "../lib/integrity/signed-result.mjs"; import { sign
 import { signExecRequest, verifyExecRequest } from "../lib/platform/exec-request.mjs"; import { classify, SYSTEM_CLASS } from "../lib/platform/execution-policy.mjs"; import { requestString } from "../lib/platform/device-auth.mjs"; import { verifyBytes } from "../lib/integrity/manifest.mjs"; import { IDS } from "../lib/fix/catalog.mjs";
 import { RELEASE_SCHEMA } from "../lib/platform/agent-update.mjs";
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url))), DRV = path.join(ROOT, "agent/device/tests/Drive-DeviceAgent.ps1"), AGENT = path.join(ROOT, "agent/device/VeloDesk-DeviceAgent.ps1");
-const PWSH = (() => { for (const c of ["pwsh", "/tmp/pwsh/pwsh"]) { const r = spawnSync(c, ["-NoProfile", "-Command", "$PSVersionTable.PSVersion.Major"], { encoding: "utf8" }); if (r.status === 0 && Number(r.stdout.trim()) >= 7) return c; } return null; })();
+import { PWSH } from "./helpers/ps-host.mjs";
 if (!PWSH && process.env.VELODESK_REQUIRE_PWSH) throw new Error("VELODESK_REQUIRE_PWSH is set but pwsh 7 was not found");
 const T = (name, fn) => test(name, { skip: PWSH ? false : "pwsh 7 not available: interop NOT verified" }, fn);
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "vd-s5-")); 
