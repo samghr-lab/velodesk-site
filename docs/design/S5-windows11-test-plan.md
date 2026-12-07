@@ -89,3 +89,13 @@ Build test releases signed with the TEST release key (versions N+1 good, N+2 hea
 
 ## Result template
 `| ID | date | build | result (PASS/FAIL/BLOCKED) | evidence file | notes |`
+
+## 10. Runner for phases 1–3 (prepared; NOT yet run on Windows)
+On the VM (clean snapshot, Node 22, repo checkout, Windows PowerShell 5.1), generate the test material **on the VM** (`inputs.json` holds the VM's own paths):
+```
+node tools\win-vm-test\make-test-config.mjs C:\vdtest\cfg
+powershell -NoProfile -ExecutionPolicy RemoteSigned -File tools\win-vm-test\Run-Phase123.ps1 -Inputs C:\vdtest\cfg\inputs.json -Evidence C:\vdtest\ev-nonelevated      # from a NON-elevated prompt: runs W1, W2, W3-2
+powershell -NoProfile -ExecutionPolicy RemoteSigned -File tools\win-vm-test\Run-Phase123.ps1 -Inputs C:\vdtest\cfg\inputs.json -Evidence C:\vdtest\ev -StandardUser (Get-Credential) -WaitMinutes 4   # ELEVATED: W3-1, 3..12
+```
+Revert the snapshot between the two runs. Send back the two evidence folders (`results.md`, `results.json`, TAP, icacls/task dumps). A `FAIL` with `runner_error` may be a bug in the runner (it was only parse-checked on Linux): read the evidence before attributing it to the agent. W3-6 needs a second, standard local account; W3-11 needs the 4-minute wait.
+The generated `TEST-ONLY-private-keys.json` holds throwaway test keys: delete the folder after the test.
