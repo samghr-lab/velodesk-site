@@ -396,10 +396,10 @@ function Send-VdHttp([string]$Url,[string]$Body,$Headers,[int]$MaxBytes=65536,[i
   if($resp.ContentLength -gt $MaxBytes){ $out.reason='too_large'; return $out }
   $ms=New-Object System.IO.MemoryStream; $buf=New-Object byte[] 8192; $sw=[Diagnostics.Stopwatch]::StartNew(); $st=$resp.GetResponseStream()
   try{ while($true){ if($sw.ElapsedMilliseconds -gt $DeadlineMs){$out.reason='deadline';return $out}; $n=$st.Read($buf,0,$buf.Length); if($n -le 0){break}; if($ms.Length+$n -gt $MaxBytes){$out.reason='too_large';return $out}; $ms.Write($buf,0,$n) } }
-  catch{ $out.reason='network'; $out.detail=('read: '+[string]$_.Exception.Message); return $out } finally{ $st.Dispose() }
+  catch{ $out.reason='network'; $out.detail=('read: '+[string]$_.Exception.Message); return $out } finally{ try{ if($out.reason -in 'too_large','deadline'){ $req.Abort() } }catch{}; try{ $st.Dispose() }catch{} }   # an aborted (over-cap) stream must not turn into a thrown error at cleanup
   try{ $out.text=(New-Object System.Text.UTF8Encoding($false,$true)).GetString($ms.ToArray()) }catch{ $out.reason='bad_encoding' }
   return $out
- }catch{ if(-not $out.reason){$out.reason='network'}; $out.detail=([string]$_.Exception.GetType().Name+': '+$_.Exception.Message); return $out }
+ }catch{ if(-not $out.reason){$out.reason='network'; $out.detail=([string]$_.Exception.GetType().Name+': '+$_.Exception.Message)}; return $out }
  finally{ if($null -ne $req){ try{$req.Abort()}catch{} }; if($null -ne $resp){ try{$resp.Dispose()}catch{} } }   # Abort first: an over-large body is not drained
 }
 function Invoke-VdApi($Cfg,$Key,[string]$Path,$BodyObj,[int]$MaxBytes=65536){
