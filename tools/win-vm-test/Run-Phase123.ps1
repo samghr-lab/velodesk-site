@@ -19,7 +19,7 @@ function Step([string]$Id,[string]$Desc,[scriptblock]$Body){
  $r=$null; try{ $r=& $Body }catch{ $r=@{result='FAIL';evidence="runner_error: $($_.Exception.Message)"} }
  if($null -eq $r -or -not $r.result){ $r=@{result='FAIL';evidence='runner_error: step returned nothing'} }
  $script:Results+=[pscustomobject]@{id=$Id;desc=$Desc;result=$r.result;evidence=[string]$r.evidence;time=(Get-Date).ToString('s')}
- Write-Host ("{0,-8} {1,-8} {2}" -f $Id,$r.result,$Desc)
+ Write-Host ("{0,-8} {1,-8} {2}" -f $Id,$r.result,$Desc); if($r.result -ne 'PASS'){ Write-Host ("   EVIDENCE[{0}]: {1}" -f $Id,([string]$r.evidence)) }
 }
 function Pass($e){@{result='PASS';evidence=$e}}; function Fail($e){@{result='FAIL';evidence=$e}}; function Blocked($e){@{result='BLOCKED';evidence=$e}}; function Manual($e){@{result='MANUAL';evidence=$e}}
 function Inst([string[]]$A){ $o=& $PS51 -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File $Installer @A 2>&1 | Out-String; return @{out=$o.Trim();code=$LASTEXITCODE} }
@@ -44,7 +44,7 @@ if($SkipNodeTests){ Step 'W1-1' 'node tests on Windows PowerShell 5.1' { Blocked
 else{ Step 'W1-1' 'node tests (interop, installer, http) against Windows PowerShell 5.1' {
   $node=(Get-Command node -ErrorAction SilentlyContinue); if(-not $node){return (Blocked 'node not installed on the VM')}
   $env:VELODESK_PS_EXE=$PS51; Push-Location $in.repoRoot; try{ $o=& node --test tests/s5-agent-interop.test.mjs tests/s5-installer.test.mjs tests/s5-agent-http.test.mjs 2>&1 | Out-String }finally{Pop-Location}
-  $f=Save-Text 'phase1-tap.txt' $o; $p=[regex]::Match($o,'# pass (\d+)').Groups[1].Value; $fl=[regex]::Match($o,'# fail (\d+)').Groups[1].Value; $sk=[regex]::Match($o,'# skipped (\d+)').Groups[1].Value
+  $f=Save-Text 'phase1-tap.txt' $o; if($o -match '(?m)^not ok'){ Write-Host ('   TAP not-ok context: '+((($o -split "`n") | Select-String -Pattern 'not ok|error:|message|expected|actual|failureType' -Context 0,1 | Select-Object -First 40 | Out-String))) }; $p=[regex]::Match($o,'# pass (\d+)').Groups[1].Value; $fl=[regex]::Match($o,'# fail (\d+)').Groups[1].Value; $sk=[regex]::Match($o,'# skipped (\d+)').Groups[1].Value
   if($fl -eq '0' -and $sk -eq '0' -and [int]$p -ge 23){ Pass "pass=$p fail=$fl skipped=$sk ($f)" } else { Fail "pass=$p fail=$fl skipped=$sk ($f): read the failing subtests" } } }
 
 # ---------------- phase 2 ----------------
