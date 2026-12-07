@@ -43,8 +43,9 @@ jobs:
           $chars = (48..57)+(65..90)+(97..122) | ForEach-Object { [char]$_ }
           $pw = 'Aa1!' + (-join (1..20 | ForEach-Object { $chars | Get-Random }))
           Write-Host "::add-mask::$pw"
-          net user vdstd $pw /add | Out-Null
-          net localgroup Users vdstd /add 2>$null | Out-Null
+          New-LocalUser -Name vdstd -Password (ConvertTo-SecureString $pw -AsPlainText -Force) -PasswordNeverExpires -AccountNeverExpires | Out-Null
+          Add-LocalGroupMember -Group 'Users' -Member 'vdstd'
+          (Get-LocalGroupMember -Group 'Administrators' | Select-Object -ExpandProperty Name) -notcontains "$env:COMPUTERNAME\vdstd" | Out-String
           Add-Content -Path $env:GITHUB_ENV -Value "VDSTD_PW=$pw"
       - name: Phases 1-3 (installer, ACL, tasks, update-free) on real Windows
         shell: powershell
