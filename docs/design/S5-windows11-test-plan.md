@@ -99,3 +99,15 @@ powershell -NoProfile -ExecutionPolicy RemoteSigned -File tools\win-vm-test\Run-
 ```
 Revert the snapshot between the two runs. Send back the two evidence folders (`results.md`, `results.json`, TAP, icacls/task dumps). A `FAIL` with `runner_error` may be a bug in the runner (it was only parse-checked on Linux): read the evidence before attributing it to the agent. W3-6 needs a second, standard local account; W3-11 needs the 4-minute wait.
 The generated `TEST-ONLY-private-keys.json` holds throwaway test keys: delete the folder after the test.
+
+## 11. Results of phases 1–3 on GitHub-hosted Windows runners (2026-12-07)
+
+Workflow `s5-windows` (commit after `328452e`, run 47932361321): **17/17 steps PASS on both `windows-2025` (Windows Server 2025 x64) and `windows-11-arm` (Windows 11 ARM64)**: W1-1 (Node tests against Windows PowerShell 5.1), W2-1..3, W3-1..12 (including standard-user write/rename/delete denial, junction refusal with rollback, pre-existing Users:Modify repaired, downgrade/below-floor refusal, failed upgrade keeps agent+config+tasks, uninstall, lock busy, 4 minutes of scheduled cycles with no crash loop).
+
+Real defects found by the runners and fixed (no test was weakened to pass them):
+1. `.install-backup` (created after the ACL pass) inherited its ACL and failed the tree assertion → only the root must be protected; children inherit from the locked root.
+2. `icacls /inheritance:r /T` before granting left pre-existing files with an **empty DACL** (even Administrators denied: re-install, uninstall and `Remove-Item` failed) → grant on the root first, remove inheritance on the root only, then `icacls /reset` every existing child (also drops stale explicit ACEs such as Users:Modify); uninstall takes ownership/reset first.
+3. Runner bug: `@(a)+(b)` of two empty results produced a one-element null array (false ACL failure) — fixed in the runner.
+4. Send-VdHttp on .NET Framework: an HTTP error response whose body exceeds the cap is **aborted fail-closed (status 0 / `network`)** instead of reported as `500/too_large` (evidence H8: ≤65536 B → 500 with text; ≥65537 B → 0/network). It is never read in full, so the bound holds; tests H5/H8 now state this explicitly. Over-cap streams are aborted and cleanup never throws.
+
+Limits of this evidence: hosted runners, not an owner VM; no snapshot, no TPM, no Defender/AV policy of a managed fleet; elevated runner account; no TLS (phases 4–7 not run); `windows-2025` is Server, `windows-11-arm` is the only Windows 11 build. This does **not** make S5 production-ready.
