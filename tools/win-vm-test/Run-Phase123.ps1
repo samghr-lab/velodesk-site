@@ -63,7 +63,13 @@ Step 'W2-3' 'Defender detections around the test (record, do not disable Defende
 
 # ---------------- phase 3 ----------------
 Step 'W3-2' 'non-elevated install is refused and writes nothing' {
- if($isAdmin){ return (Manual 'run this runner from a NON-elevated prompt to execute W3-2') }
+ if($isAdmin){
+  if(-not $StandardUser){ return (Manual 'run this runner from a NON-elevated prompt, or pass -StandardUser so the installer is started as a standard (non-elevated) user') }
+  $outf=Join-Path $Evidence 'w3-2-out.txt'; $a=@('-NoProfile','-NonInteractive','-ExecutionPolicy','RemoteSigned','-File',$Installer)+(InstallArgs)
+  try{ Start-Process -FilePath $PS51 -ArgumentList $a -Credential $StandardUser -LoadUserProfile -Wait -RedirectStandardOutput $outf -WindowStyle Hidden -ErrorAction Stop }catch{ return (Blocked "could not start the installer as the standard user: $($_.Exception.Message)") }
+  $o=(Get-Content -Raw -LiteralPath $outf -ErrorAction SilentlyContinue); $made=@($InstDir,$DataDir | Where-Object { Test-Path -LiteralPath $_ })
+  if($o -match 'refused: run from an elevated session' -and $made.Count -eq 0){ return (Pass "as standard user: $($o.Trim())") } else { return (Fail "out=$o created=$($made -join ',')") }
+ }
  $r=Inst (InstallArgs); $made=@($InstDir,$DataDir | Where-Object { Test-Path -LiteralPath $_ })
  if($r.out -match 'refused: run from an elevated session' -and $r.code -ne 0 -and $made.Count -eq 0){ Pass $r.out } else { Fail "out=$($r.out) code=$($r.code) created=$($made -join ',')" } }
 if(-not $isAdmin){ Save-Text 'results.json' ($script:Results | ConvertTo-Json -Depth 4) | Out-Null; $script:Results | Format-Table -AutoSize | Out-String | Write-Host; Write-Host 'Not elevated: only W3-2 ran. Run again elevated for the rest.'; exit 0 }
