@@ -21,7 +21,7 @@ switch($t_case.op){
  'lock' { $t_a=Enter-VdLock $t_case.dir 0; $t_b2=Enter-VdLock $t_case.dir 0; $t_out.first=($null -ne $t_a); $t_out.second=($null -ne $t_b2); $t_a.Dispose(); $t_c=Enter-VdLock $t_case.dir 0; $t_out.afterRelease=($null -ne $t_c); if($t_c){$t_c.Dispose()} }
  'token' { $t_res=@(); foreach($t_x in $t_case.cases){ $t_d=Join-Path $t_case.dir ([guid]::NewGuid().ToString('N')); New-Item -ItemType Directory -Force -Path $t_d | Out-Null; $t_f=Join-Path $t_d 'enroll.token'; if($null -ne $t_x.file){ [IO.File]::WriteAllText($t_f,[string]$t_x.file) }
      $t_tok=Get-VdEnrollmentToken $t_d $t_x.param; $t_res+=,@{token=$t_tok;fileLeft=(Test-Path -LiteralPath $t_f)} }; $t_out.results=$t_res }
- 'http' { $t_res=@(); foreach($t_x in $t_case.cases){ $t_sw=[Diagnostics.Stopwatch]::StartNew(); $t_r=Send-VdHttp ([string]$t_x.url) ([string]$t_x.body) @{'x-test'='1'} ([int]$t_x.cap) ([int]$t_x.deadlineMs); $t_res+=,@{status=$t_r.status;reason=$t_r.reason;len=$(if($t_r.text){$t_r.text.Length}else{0});ms=$t_sw.ElapsedMilliseconds} }; $t_out.results=$t_res }
+ 'http' { $t_res=@(); foreach($t_x in $t_case.cases){ $t_sw=[Diagnostics.Stopwatch]::StartNew(); $t_r=Send-VdHttp ([string]$t_x.url) ([string]$t_x.body) @{'x-test'='1'} ([int]$t_x.cap) ([int]$t_x.deadlineMs); $t_res+=,@{status=$t_r.status;reason=$t_r.reason;detail=$t_r.detail;len=$(if($t_r.text){$t_r.text.Length}else{0});ms=$t_sw.ElapsedMilliseconds} }; $t_out.results=$t_res }
  default { throw 'bad op' }
 }
 $t_out | ConvertTo-Json -Depth 8 -Compress

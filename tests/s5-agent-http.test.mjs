@@ -23,7 +23,7 @@ T("S5-H5 bounded response: at-cap ok, cap+1 refused; a chunked endless stream is
   const s = await server(), base = "http://127.0.0.1:" + s.address().port, c = (p, cap = 65536, deadlineMs = 60000) => ({ url: base + p, body: "{}", cap, deadlineMs });
   try {
     const r = (await driveAsync({ op: "http", cases: [c("/small"), c("/exact/65536"), c("/exact/65537"), c("/chunked-huge"), c("/lying"), c("/declared-huge"), c("/gzip"), c("/redirect"), c("/err-huge"), c("/drip", 65536, 1500), c("/badutf8"), c("/missing")] })).results;
-    const by = (i) => [r[i].status, r[i].reason];
+    const by = (i) => { const x = [r[i].status, r[i].reason]; if (r[i].detail) x.push(r[i].detail); return x; };
     assert.deepEqual(by(0), [200, null]); assert.equal(r[0].len, 11); assert.deepEqual(by(1), [200, null]); assert.equal(r[1].len, 65536); assert.deepEqual(by(2), [200, "too_large"]); assert.deepEqual(by(3), [200, "too_large"]);
     assert.ok(sent.n < 40_000_000, `server was not read to the end of an endless stream (sent ${sent.n})`); assert.deepEqual(by(4), [200, null]); assert.deepEqual(by(5), [200, "too_large"]); assert.deepEqual(by(6), [200, "encoded_response"]); assert.deepEqual(by(7), [302, null]); assert.equal(r[7].len, 0, "redirect body empty and never followed");
     assert.deepEqual(by(8), [500, "too_large"]); assert.equal(by(9)[1], "deadline"); assert.ok(r[9].ms < 20_000, "deadline respected: " + r[9].ms); assert.deepEqual(by(10), [200, "bad_encoding"]); assert.deepEqual(by(11), [404, null]);

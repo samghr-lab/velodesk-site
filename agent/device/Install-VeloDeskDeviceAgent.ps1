@@ -81,20 +81,20 @@ function Get-FileBytesOnce([string]$P){ [System.IO.File]::ReadAllBytes($P) }   #
 function Test-NoReparsePointInPath([string]$Path){   # a junction/symlink anywhere in the path could redirect the install to a place a user controls
  $p=$Path.TrimEnd('\'); while($p -and $p.Length -gt 3){ if(Test-Path -LiteralPath $p){ $i=Get-Item -LiteralPath $p -Force; if(($i.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){return $false} }; $p=Split-Path -Parent $p }; return $true
 }
-function Assert-VdTreeAcl([string]$Dir){   # the directory AND everything already inside it
+function Assert-VdTreeAcl([string]$Dir){   # the directory AND everything already inside it (children inherit from the protected root by design: only the ROOT must have inheritance removed)
  foreach($item in @(Get-Item -LiteralPath $Dir -Force)+@(Get-ChildItem -LiteralPath $Dir -Recurse -Force -ErrorAction Stop)){
   if(($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw "reparse point inside $Dir`: $($item.FullName)"}
   $acl=Get-Acl -LiteralPath $item.FullName; $entries=@(); foreach($r in $acl.Access){ if($r.AccessControlType -eq 'Allow'){ $entries+=@{sid=$r.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value} } }
   $owner=$acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
-  $bad=Test-VdAclSafe $entries ([bool]$acl.AreAccessRulesProtected) $owner; if($bad){throw "ACL check failed on $($item.FullName)`: $bad"}
+  $isRoot=($item.FullName.TrimEnd('\') -ieq $Dir.TrimEnd('\')); $bad=Test-VdAclSafe $entries ([bool]($acl.AreAccessRulesProtected -or -not $isRoot)) $owner; if($bad){throw "ACL check failed on $($item.FullName)`: $bad"}
  }
 }
 function Set-VdLockedAcl([string]$Dir){
  if(-not (Test-NoReparsePointInPath $Dir)){throw "reparse point in the path of $Dir"}
  New-Item -ItemType Directory -Force -Path $Dir | Out-Null
  & icacls.exe $Dir /setowner "*$SidAdmins" /T /C | Out-Null; if($LASTEXITCODE -ne 0){throw "icacls setowner failed on $Dir"}
+ & icacls.exe $Dir /grant:r "*$($SidSystem):(OI)(CI)F" "*$($SidAdmins):(OI)(CI)F" /T /C | Out-Null; if($LASTEXITCODE -ne 0){throw "icacls grant failed on $Dir"}   # explicit grants FIRST: removing inheritance first leaves an empty DACL (even Administrators then get Access denied)
  & icacls.exe $Dir /inheritance:r /T /C | Out-Null; if($LASTEXITCODE -ne 0){throw "icacls inheritance failed on $Dir"}
- & icacls.exe $Dir /grant:r "*$($SidSystem):(OI)(CI)F" "*$($SidAdmins):(OI)(CI)F" /T /C | Out-Null; if($LASTEXITCODE -ne 0){throw "icacls grant failed on $Dir"}
  foreach($r in @((Get-Acl -LiteralPath $Dir).Access)){ $sid=$r.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value; if($AllowedAclSids -cnotcontains $sid){ & icacls.exe $Dir /remove:g "*$sid" /T /C | Out-Null } }   # leftovers from a pre-existing directory
  Assert-VdTreeAcl $Dir
 }

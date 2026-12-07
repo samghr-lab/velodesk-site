@@ -380,7 +380,7 @@ function Get-VdAuthHeaders([string]$Method,[string]$Path,[string]$Body,$Key,[str
 # there is an overall deadline against slow-drip responses, no redirects, no automatic decompression (a Content-Encoding response is refused: no decompression bombs), the request body is capped, and the body must be strict UTF-8.
 $MaxApiBytes=65536; $MaxDownloadBytes=2900000   # download = base64 of the 2 MiB release limit (2796204 chars) + JSON envelope
 function Send-VdHttp([string]$Url,[string]$Body,$Headers,[int]$MaxBytes=65536,[int]$DeadlineMs=60000){
- $out=@{status=0;text=$null;reason=$null}
+ $out=@{status=0;text=$null;reason=$null;detail=$null}
  try{[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12}catch{}
  $bodyBytes=(New-Object System.Text.UTF8Encoding($false)).GetBytes($Body); if($bodyBytes.Length -gt 65536){$out.reason='request_too_large';return $out}
  $req=$null; $resp=$null
@@ -390,16 +390,16 @@ function Send-VdHttp([string]$Url,[string]$Body,$Headers,[int]$MaxBytes=65536,[i
   $req.AutomaticDecompression=[System.Net.DecompressionMethods]::None; $req.ContentLength=$bodyBytes.Length
   foreach($k in @($Headers.Keys)){ $req.Headers[[string]$k]=[string]$Headers[$k] }
   try{ $rs=$req.GetRequestStream(); try{ $rs.Write($bodyBytes,0,$bodyBytes.Length) } finally{ $rs.Dispose() }; $resp=$req.GetResponse() }
-  catch [System.Net.WebException]{ $resp=$_.Exception.Response; if($null -eq $resp){ $out.reason='network'; return $out } }   # a non-2xx status arrives as an exception WITH a response: it is read under the same cap
+  catch [System.Net.WebException]{ $resp=$_.Exception.Response; if($null -eq $resp){ $out.reason='network'; $out.detail=('WebException/'+[string]$_.Exception.Status+': '+$_.Exception.Message); return $out } }   # a non-2xx status arrives as an exception WITH a response: it is read under the same cap
   $out.status=[int]$resp.StatusCode
   if(-not [string]::IsNullOrEmpty([string]$resp.Headers['Content-Encoding'])){ $out.reason='encoded_response'; return $out }
   if($resp.ContentLength -gt $MaxBytes){ $out.reason='too_large'; return $out }
   $ms=New-Object System.IO.MemoryStream; $buf=New-Object byte[] 8192; $sw=[Diagnostics.Stopwatch]::StartNew(); $st=$resp.GetResponseStream()
   try{ while($true){ if($sw.ElapsedMilliseconds -gt $DeadlineMs){$out.reason='deadline';return $out}; $n=$st.Read($buf,0,$buf.Length); if($n -le 0){break}; if($ms.Length+$n -gt $MaxBytes){$out.reason='too_large';return $out}; $ms.Write($buf,0,$n) } }
-  catch{ $out.reason='network'; return $out } finally{ $st.Dispose() }
+  catch{ $out.reason='network'; $out.detail=('read: '+[string]$_.Exception.Message); return $out } finally{ $st.Dispose() }
   try{ $out.text=(New-Object System.Text.UTF8Encoding($false,$true)).GetString($ms.ToArray()) }catch{ $out.reason='bad_encoding' }
   return $out
- }catch{ if(-not $out.reason){$out.reason='network'}; return $out }
+ }catch{ if(-not $out.reason){$out.reason='network'}; $out.detail=([string]$_.Exception.GetType().Name+': '+$_.Exception.Message); return $out }
  finally{ if($null -ne $req){ try{$req.Abort()}catch{} }; if($null -ne $resp){ try{$resp.Dispose()}catch{} } }   # Abort first: an over-large body is not drained
 }
 function Invoke-VdApi($Cfg,$Key,[string]$Path,$BodyObj,[int]$MaxBytes=65536){
