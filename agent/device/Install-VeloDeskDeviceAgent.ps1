@@ -92,11 +92,12 @@ function Assert-VdTreeAcl([string]$Dir){   # the directory AND everything alread
 function Set-VdLockedAcl([string]$Dir){
  if(-not (Test-NoReparsePointInPath $Dir)){throw "reparse point in the path of $Dir"}
  New-Item -ItemType Directory -Force -Path $Dir | Out-Null
+ foreach($c in @(Get-ChildItem -LiteralPath $Dir -Recurse -Force -ErrorAction Stop)){ if(($c.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw "reparse point inside $Dir`: $($c.FullName)"} }   # BEFORE any icacls /T could follow it
  & icacls.exe $Dir /setowner "*$SidAdmins" /T /C | Out-Null; if($LASTEXITCODE -ne 0){throw "icacls setowner failed on $Dir"}
- & icacls.exe $Dir /grant:r "*$($SidSystem):(OI)(CI)F" "*$($SidAdmins):(OI)(CI)F" /T /C | Out-Null; if($LASTEXITCODE -ne 0){throw "icacls grant failed on $Dir"}   # explicit grants FIRST: removing inheritance first leaves an empty DACL (even Administrators then get Access denied)
- & icacls.exe $Dir /inheritance:r /T /C | Out-Null; if($LASTEXITCODE -ne 0){throw "icacls inheritance failed on $Dir"}
- & icacls.exe $Dir /grant:r "*$($SidSystem):(OI)(CI)F" "*$($SidAdmins):(OI)(CI)F" /T /C | Out-Null; if($LASTEXITCODE -ne 0){throw "icacls second grant failed on $Dir"}   # files that existed with only INHERITED ACEs lose them when inheritance is removed: grant again so none is left with an empty DACL
- foreach($r in @((Get-Acl -LiteralPath $Dir).Access)){ $sid=$r.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value; if($AllowedAclSids -cnotcontains $sid){ & icacls.exe $Dir /remove:g "*$sid" /T /C | Out-Null } }   # leftovers from a pre-existing directory
+ & icacls.exe $Dir /grant:r "*$($SidSystem):(OI)(CI)F" "*$($SidAdmins):(OI)(CI)F" | Out-Null; if($LASTEXITCODE -ne 0){throw "icacls grant failed on $Dir"}   # ROOT only: explicit grants FIRST, removing inheritance first leaves an empty DACL
+ & icacls.exe $Dir /inheritance:r | Out-Null; if($LASTEXITCODE -ne 0){throw "icacls inheritance failed on $Dir"}
+ foreach($c in @(Get-ChildItem -LiteralPath $Dir -Recurse -Force -ErrorAction Stop)){ & icacls.exe $c.FullName /reset /C | Out-Null; if($LASTEXITCODE -ne 0){throw "icacls reset failed on $($c.FullName)"} }   # every existing child: drop ALL explicit ACEs (empty DACLs, Users:Modify...) and inherit from the locked root
+ foreach($r in @((Get-Acl -LiteralPath $Dir).Access)){ $sid=$r.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value; if($AllowedAclSids -cnotcontains $sid){ & icacls.exe $Dir /remove:g "*$sid" | Out-Null } }   # leftovers from a pre-existing directory root
  Assert-VdTreeAcl $Dir
 }
 function Clear-SecretFile([string]$Path){
@@ -114,7 +115,7 @@ if($Action -eq 'plan'){ $plan | ConvertTo-Json -Depth 8; exit 0 }
 if(-not (Test-IsAdminNow)){ Write-Output 'refused: run from an elevated session'; exit 1 }
 if($Action -eq 'uninstall'){
  foreach($t in @($TaskName,($TaskName+' Update'),($TaskName+' Enroll'))){ try{ Unregister-ScheduledTask -TaskName $t -Confirm:$false -ErrorAction Stop }catch{} }
- if($RemoveData){ foreach($d in @($plan.installDir,$plan.dataDir)){ if(Test-Path -LiteralPath $d){ Remove-Item -LiteralPath $d -Recurse -Force } } }
+ if($RemoveData){ foreach($d in @($plan.installDir,$plan.dataDir)){ if(Test-Path -LiteralPath $d){ & icacls.exe $d /setowner "*$SidAdmins" /T /C | Out-Null; & icacls.exe $d /grant:r "*$($SidAdmins):(OI)(CI)F" | Out-Null; foreach($c in @(Get-ChildItem -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue)){ & icacls.exe $c.FullName /reset /C | Out-Null }; Remove-Item -LiteralPath $d -Recurse -Force } } }
  Write-Output 'uninstalled (the device key and the old Endpoint Agent are left untouched)'; exit 0
 }
 # ---- install ----

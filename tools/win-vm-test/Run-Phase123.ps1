@@ -87,7 +87,7 @@ Step 'W3-5' 'correct install: locked ACL tree, owner, 2 SYSTEM tasks' {
  $r=Inst (InstallArgs); Save-Text 'w3-5-install.txt' $r.out | Out-Null
  if($r.out -ne 'installed'){ return (Fail "install output: $($r.out) [$($r.code)]") }
  Save-Text 'w3-5-icacls.txt' ((@(& icacls.exe $InstDir 2>&1) + @(& icacls.exe $DataDir 2>&1)) -join "`n") | Out-Null
- $bad=@((Test-TreeAcl $InstDir)+(Test-TreeAcl $DataDir)); $tasks=Get-VdTasks; $ti=@($tasks | ForEach-Object { "$($_.TaskName): user=$($_.Principal.UserId) runlevel=$($_.Principal.RunLevel) multi=$($_.Settings.MultipleInstances) limit=$($_.Settings.ExecutionTimeLimit) rep=$($_.Triggers[0].Repetition.Interval)/$($_.Triggers[0].Repetition.Duration)" })
+ $bad=@(@(Test-TreeAcl $InstDir)+@(Test-TreeAcl $DataDir) | Where-Object { $_ }); $tasks=Get-VdTasks; $ti=@($tasks | ForEach-Object { "$($_.TaskName): user=$($_.Principal.UserId) runlevel=$($_.Principal.RunLevel) multi=$($_.Settings.MultipleInstances) limit=$($_.Settings.ExecutionTimeLimit) rep=$($_.Triggers[0].Repetition.Interval)/$($_.Triggers[0].Repetition.Duration)" })
  Save-Text 'w3-5-tasks.txt' ($ti -join "`n") | Out-Null
  $sysOk=@($tasks | Where-Object { $_.Principal.UserId -in 'SYSTEM','S-1-5-18' -and $_.Principal.RunLevel -eq 'Highest' -and $_.Settings.MultipleInstances -eq 'IgnoreNew' }).Count -eq 2
  if($bad.Count -eq 0 -and $tasks.Count -eq 2 -and $sysOk){ Pass "ACL clean; tasks: $($ti -join ' | ')" } else { Fail "acl problems: $($bad -join '; '); tasks=$($tasks.Count) sysOk=$sysOk" } }
