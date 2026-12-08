@@ -93,6 +93,7 @@ Step 'W5-3' 'hostile responses are bounded: 66 KB body, endless stream, gzip, 30
 Run-AsSystem "certutil -user -csp `"$Csp`" -delkey $KeyW5" 30 | Out-Null; certutil -user -csp $Csp -delkey $KeyW5 2>&1 | Out-Null
 
 # ---------------- W4-3 first (clean host): token file held open during the enrol task ----------------
+Start-Platform 'server.pfx'   # fresh in-memory company: the managed allow-list entry for this hostname is single-use and W5-2 consumed it
 $cfgSha=Write-Cfg "$Work\agent.json" $null; $cfgA="$Work\agent.json"
 Step 'W4-3' 'token file cannot be wiped (held open exclusively): install must not report plain success' {
  $tok=(Ctl '/control/token').token; $ss=ConvertTo-SecureString $tok -AsPlainText -Force
