@@ -17,8 +17,8 @@ const NORMAL = new Set(["dns", "audio", "explorer", "update"]);
 export const classify = (f) => NORMAL.has(f) ? { allowed: true, sensitivity: "normal", requiredRoles: requiredRolesFor("normal") } : f === "network" ? { allowed: true, sensitivity: "high", requiredRoles: requiredRolesFor("high") } : { allowed: false, reason: "not_owner_confirmed" };
 export const CMD = { dns: "ipconfig /flushdns", network: "ipconfig /release; ipconfig /renew; ipconfig /flushdns; netsh winsock reset" };
 
-export async function world() {
-  const store = createMemoryStore(), clock = { t: 1_800_000_000_000 }, now = () => clock.t;
+export async function world(o = {}) {
+  const store = createMemoryStore(), clock = { t: o.startMs ?? 1_800_000_000_000 }, now = () => clock.t;
   const chain = createAuditChain({ store, now }), audit = chain.sink;
   const persons = createPersonRegistry({ store, now, audit }), devices = createDeviceRegistry({ store, now, audit });
   const matrices = createMatrixService({ store, persons, classify, now, audit });

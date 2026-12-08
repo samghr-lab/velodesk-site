@@ -1,0 +1,53 @@
+# S5 Windows test, phases 4-7 (TEST ONLY): TLS test platform with throwaway CA/keys, token+key handling, TLS/HTTP bounds, update/rollback on NTFS, one dns repair confirmed ONLY inside the harness.
+# windows-2025 = Windows Server 2025 (x64); windows-11-arm = Windows 11 ARM64. Hosted runners are NOT owner VMs: no snapshot, no TPM. No secrets, no deployment, no production keys.
+name: s5-windows-p4567
+on:
+  workflow_dispatch:
+  push:
+    branches: [ci/windows-first-run]
+    paths: ["agent/device/**", "tools/win-vm-test/**", "lib/platform/**", ".github/workflows/s5-windows-p4567.yml"]
+permissions:
+  contents: read
+jobs:
+  s5-p4567:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: package.json
+      - name: Environment facts
+        shell: powershell
+        run: |
+          $PSVersionTable | Out-String
+          (Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,BuildNumber,OSArchitecture | Format-List | Out-String)
+          try { Get-Tpm | Out-String } catch { 'Get-Tpm unavailable' }
+      - name: Generate throwaway TEST config and PKI
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\vd\cfg" | Out-Null
+          node tools\win-vm-test\make-test-config.mjs "$env:RUNNER_TEMP\vd\cfg" "https://localhost:8443" "acme-corp"
+          .\tools\win-vm-test\New-TestPki.ps1 -OutDir "$env:RUNNER_TEMP\vd\pki"
+      - name: Phases 4-7
+        shell: powershell
+        run: |
+          .\tools\win-vm-test\Run-Phase4567.ps1 -Inputs "$env:RUNNER_TEMP\vd\cfg\inputs.json" -Pki "$env:RUNNER_TEMP\vd\pki" -Evidence "$env:RUNNER_TEMP\vd\ev"
+      - name: Show results
+        if: always()
+        shell: powershell
+        run: Get-Content "$env:RUNNER_TEMP\vd\ev\results.md" -ErrorAction SilentlyContinue
+      - uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3
+        if: always()
+        with:
+          name: s5-p4567-evidence-${{ matrix.os }}
+          path: ${{ runner.temp }}/vd/ev
+          retention-days: 14
