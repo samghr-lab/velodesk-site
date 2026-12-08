@@ -58,3 +58,20 @@ Findings in the reviewed code and what was done:
 | Installer path/ACL/version rules | pure functions | `icacls`, owner, inheritance, reparse points, real ACL read-back |
 | Scheduler / orders / core integration | yes (memory store, fake clock) | n/a (server side); needs real store (Blobs) and a real trigger in S8/S9 |
 | Task Scheduler, SYSTEM context, CNG/TPM, restore point, services, admin, real fixes, TLS | no | yes (plan phases 3–7) |
+
+
+## H. Windows evidence and S5 closure evaluation (2026-12-08)
+
+Evidence level: hosted `windows-2025` (and, before the CI policy fix, `windows-11-arm`) runners, throwaway TEST keys and certificates, in-memory TLS test platform. **Not** an owner VM, no snapshot, no TPM, no managed-fleet policy. Details and per-test evidence: `S5-windows11-test-plan.md` §11–§12.
+
+| Area | Status |
+|---|---|
+| Installer, ACL tree, owner, tasks, rollback, uninstall, junction refusal, standard-user denial | Verified on a real Windows host (phases 1–3, 17/17) after fixing two real defects (empty DACL after inheritance removal; backup-dir ACL) |
+| Token channel / SYSTEM key / TLS refusal / HTTP bounds | Verified on a real Windows host (W4-1,2,4, W5-1..3); TPM not tested |
+| Update, health gate, rollback, swap failure, tampering | Verified on a real Windows host (W6-1..6) with two caveats below |
+| dns repair | Executed once under SYSTEM, result `inconclusive`, not closed; a verified-success repair is NOT demonstrated |
+| Replay/tamper of orders | Verified (W7-3); wrong-device/expired not run end-to-end |
+
+Open risks after this work (none removed by claiming): R-12 crash before the health gate is not rolled back (the gate sits in the script it protects; a tiny stable launcher or a gate at the very start of every mode would be needed; a bad release that breaks the top level can brick the agent until reinstalled); R-13 after a failed wipe the token file stays on disk (protected ACL, single-use, expiring; installer fails loudly); R-14 process-creation auditing was off, so event-log leakage was not measured; R-15 W6-5 interleaving weak; R-16 keyStorage remains self-declared; R-17 hosted runners differ from a managed fleet (GPO, EDR, WDAC/AllSigned, TPM, domain join); R-18 Authenticode decision unchanged (needed before managed/production); R-19 the config `deviceId` is only known after enrolment, so install needs a second config step (design gap found while building the harness).
+
+Closure evaluation: **S5 is NOT closed as production-ready.** It is a reasonable candidate for a supervised pilot on an owner-controlled disposable Windows VM with snapshot, after the owner decides R-12/R-13/R-19 and runs W4-5 (TPM) and a verified dns repair there. Owner decisions still pending: per-fix `OWNER_CONFIRMED`, production key generation/pinning, scheduler trigger, Authenticode, AI provider/DPA, Service Desk, lockfile. S6 has not been started.

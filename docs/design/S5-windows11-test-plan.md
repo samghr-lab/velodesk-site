@@ -82,7 +82,7 @@ Build test releases signed with the TEST release key (versions N+1 good, N+2 hea
 - **Required before any managed-device pilot and before production** if W2-1 or W2-2 fail (AllSigned GPO, WDAC/App Control script enforcement → unsigned scripts blocked or Constrained Language, where the Agent's .NET crypto calls cannot run). Also needed for EDR reputation.
 - If signed: the manifest `sha256`/`size` must be computed on the SIGNED file; re-run W6-1; W2-2 again with the signed file.
 
-## 9. Prerequisites not yet built (the plan cannot be completed without them)
+## 9. Prerequisites (BUILT 2026-12-08, see §12; this list is kept for history)
 1. A **TLS test platform** for phases 4–7: an https server exposing `createDeviceApi` with a seeded company/device/approval, test keys, and a way to publish test releases. Not written. (Phases 1, 2, 3 (except W3-11 content), 6 via the local driver, and W5 against a plain Node server can run now.)
 2. A small script to generate throwaway TEST keys + config + hashes on the VM (the tests already contain the code to do it in Node; a CLI wrapper is not written).
 3. Result template below.
@@ -111,3 +111,30 @@ Real defects found by the runners and fixed (no test was weakened to pass them):
 4. Send-VdHttp on .NET Framework: an HTTP error response whose body exceeds the cap is **aborted fail-closed (status 0 / `network`)** instead of reported as `500/too_large` (evidence H8: ≤65536 B → 500 with text; ≥65537 B → 0/network). It is never read in full, so the bound holds; tests H5/H8 now state this explicitly. Over-cap streams are aborted and cleanup never throws.
 
 Limits of this evidence: hosted runners, not an owner VM; no snapshot, no TPM, no Defender/AV policy of a managed fleet; elevated runner account; no TLS (phases 4–7 not run); `windows-2025` is Server, `windows-11-arm` is the only Windows 11 build. This does **not** make S5 production-ready.
+
+
+## 12. Phases 4–7 on a hosted Windows runner with the TLS test platform (2026-12-08)
+
+Built: `tools/win-vm-test/test-platform.mjs` (HTTPS server running the REAL `createDeviceApi`; throwaway CA/server/self-signed certificates from `New-TestPki.ps1`; in-memory company; throwaway TEST keys from `make-test-config.mjs`; control port with a random secret; hostile-response modes; only `dns` confirmed **inside this harness**, repository `OWNER_CONFIRMED` unchanged), `Run-Phase4567.ps1`, workflow `s5-windows-p4567.yml`, Linux test `S5-P1`. Safety: refuses to start without `VELODESK_TEST_PLATFORM=1`, loopback only, refuses a key directory that is not the TEST-ONLY one, nothing persisted, no production key or customer data. Runs: windows-2025 (Server 2025 x64) and, in the runs before the CI policy check caught it, also windows-11-arm (Windows 11 ARM64): last full run 47993192289, 15/15 executed steps PASS on both; the workflows are now `windows-2025` only (owner CI policy).
+
+| ID | Result | Evidence (this host only) |
+|---|---|---|
+| W5-1 | PASS | self-signed cert not in any store: agent refuses, exit 1, API requests = 0 (tcp=1; the TLS session never reached the API). The enrol token file is consumed before the network by design |
+| W5-2 | PASS | test CA in `LocalMachine\Root`: enrolment over TLS works, deviceId returned |
+| W5-3 | PASS | 66 KB body, endless chunked stream, `Content-Encoding: gzip`, 302 (canary hit count 0), slow-drip: none installed anything; each finished (drip 63.5 s = the 60 s deadline); peak working set 122–129 MB for every mode, i.e. flat (the PowerShell baseline is ~122 MB, threshold 150 MB) |
+| W4-3 | PASS (with a residual) | token file held open exclusively: install FAILED loudly with the token-file warning (no silent success). **The token file remained on disk** (ACL: SYSTEM/Administrators only; single-use, expiring token) until the harness removed it |
+| W4-1 | PASS | 5,368 sampled process command lines (every 120 ms), task XML, all files of both directories, installer output, Security/PowerShell event logs: token found nowhere. The sampler first caught THE HARNESS putting the token on its own launcher command line; the harness now passes it through an environment variable. Process-creation auditing (4688) was NOT enabled on the runner, so the event-log leg is weak |
+| W4-2 | PASS | no `enroll.token`, no Enroll task, device enrolled |
+| W4-4 | PASS | key `VeloDesk-Device-P256` in the SYSTEM account's Software KSP store, absent from the admin store; the SYSTEM run-once task obtained an authenticated 200 claim |
+| W4-5 | BLOCKED | no TPM/vTPM on the runner (`Get-Tpm` present=False): `-Tpm`, Platform Crypto Provider and `keyStorage=tpm` NOT tested |
+| W6-1 | PASS | v2 installed: hash = manifest, `.prev` = old file, floor = 2, health marker present until a completed platform round trip, then cleared |
+| W6-2 | PASS | self-test-failing v3: `health_check_failed_rolled_back`, file unchanged, floor = 3 |
+| W6-3 | PASS | `syntax_error`, `hash_mismatch` (tampered download), `bad_signature` (tampered manifest): script untouched, floor not raised by refusals |
+| W6-4 | PASS | v7 that crashes inside the cycle: installed, then rolled back by the crash-loop gate (`health gate: rolled_back`). **Finding:** a crash BEFORE the gate (top-level code, or before `Invoke-VdCycle`) is NOT rolled back: the first harness version of this step crashed at the first statement of the run-once branch and 8 consecutive runs stayed broken. The gate lives in the same script it protects |
+| W6-5 | PASS (weak) | 24 run-once calls during a swap: only `busy` / `claim_failed` / gate outputs, the file always parseable. The admin-run calls cannot authenticate (SYSTEM key), they count as starts without health proof, and the gate rolled back to the previous file; the interleaving of a real swap with a healthy run-once was therefore NOT exercised thoroughly |
+| W6-6 | PASS | handle held open during the swap: `swap_failed`, old file intact |
+| W7-1 | PASS (as defined) / dns fix NOT proven | signed automatic dns order claimed by the SYSTEM task, executed once, signed result accepted; the agent's status was `inconclusive` and the platform verdict `escalate` (NOT closed): the runner could not verify the repair, so "closed only if verified" held, but a DNS repair that VERIFIED as success was not demonstrated |
+| W7-3 | PASS | replayed order → `run_already_seen`; tampered fixId → `bad_signature`; run-start count unchanged. Wrong-device and expired orders were NOT run end-to-end (covered by Linux/PS driver tests only) |
+| W7-2, W7-4, W7-5 | NOT_RUN | the platform never signs human-category fixes and the harness does not confirm them (agent policy is covered by tests I1–I11 on PowerShell 5.1); non-admin run needs a standard-user device key; a kill mid-run cannot be timed with a sub-second dns flush |
+
+Real defects/gaps this found: (1) allow-list entry is single-use (harness issue, fixed by a fresh platform); (2) crash-before-gate is unprotected (open risk R-12 in the status doc); (3) token file remains after a failed wipe (open risk R-13); (4) the harness itself leaked the token on a command line (harness fixed). Not covered anywhere on Windows: TPM, Authenticode/AllSigned/WDAC hosts, EDR/AV interference on a managed fleet, real DNS fault repair with verification, domain-joined devices, Windows 11 x64 client.
