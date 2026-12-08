@@ -54,7 +54,7 @@ function Release-Bytes([int]$Ver,[string]$Mutation='none'){
  $t=[Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($Agent)); $n=[regex]::Replace($t,'(?m)^\$AgentVersion=\d+','$$AgentVersion='+$Ver); if($n -eq $t -and $Ver -ne 1){ throw 'version line not found' }
  switch($Mutation){ 'selftest-fail'{ $m=$n.Replace('exit $(if($rc.ok){0}else{1})','exit 7'); if($m -eq $n){throw 'selftest mutation not applied'}; $n=$m }
   'syntax'{ $n=$n+"`r`n}}} garbage((`r`n" }
-  'crash'{ $m=$n.Replace('default{ $lock=Enter-VdLock $StateDir 0;','default{ throw ''boom-test''; $lock=Enter-VdLock $StateDir 0;'); if($m -eq $n){throw 'crash mutation not applied'}; $n=$m } }
+  'crash'{ $m=$n.Replace('$c=Invoke-VdApi $cfg $key ''/api/device/claim'' @{agentVersion=$AgentVersion}','throw ''boom-test''; $c=Invoke-VdApi $cfg $key ''/api/device/claim'' @{agentVersion=$AgentVersion}'); if($m -eq $n){throw 'crash mutation not applied'}; $n=$m } }
  return (New-Object Text.UTF8Encoding($false)).GetBytes($n)
 }
 function Publish([int]$Ver,[string]$Mutation='none'){ $b=Release-Bytes $Ver $Mutation; $r=Ctl '/control/publish' @{version=$Ver;minVersion=1;contentBase64=[Convert]::ToBase64String($b)}; if(-not $r.ok){ throw "publish v$Ver refused: $($r.reason)" }; return $r.sha256 }
@@ -96,10 +96,10 @@ Run-AsSystem "certutil -user -csp `"$Csp`" -delkey $KeyW5" 30 | Out-Null; certut
 Start-Platform 'server.pfx'   # fresh in-memory company: the managed allow-list entry for this hostname is single-use and W5-2 consumed it
 $cfgSha=Write-Cfg "$Work\agent.json" $null; $cfgA="$Work\agent.json"
 Step 'W4-3' 'token file cannot be wiped (held open exclusively): install must not report plain success' {
- $tok=(Ctl '/control/token').token; $ss=ConvertTo-SecureString $tok -AsPlainText -Force
+ $tok=(Ctl '/control/token').token; $env:VD_TEST_TOKEN=$tok   # the harness hands the token over through the environment, NOT the command line (its first version put it on the command line and the sampler caught it)
  $job=Start-Job -ScriptBlock { param($f) $end=(Get-Date).AddSeconds(200); while((Get-Date) -lt $end){ if(Test-Path -LiteralPath $f){ try{ $fs=[IO.File]::Open($f,'Open','Read','None'); 'HELD'; Start-Sleep -Seconds 100; $fs.Close(); return }catch{} }; Start-Sleep -Milliseconds 5 }; 'NOT_HELD' } -ArgumentList "$DataDir\enroll.token"
- $o=(& $PS51 -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -Command "& '$Installer' -Action install -AgentSource '$Agent' -ExpectedSha256 $($in.agentSha256) -ConfigSource '$cfgA' -ExpectedConfigSha256 $cfgSha -EnrollmentTokenSecure (ConvertTo-SecureString '$tok' -AsPlainText -Force)" 2>&1 | Out-String).Trim()
- $o=$o.Replace($tok,'<token>'); Start-Sleep 2; $held=@(Receive-Job $job -ErrorAction SilentlyContinue) -join ','; Stop-Job $job -ErrorAction SilentlyContinue; Remove-Job $job -Force -ErrorAction SilentlyContinue
+ $o=(& $PS51 -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -Command "& '$Installer' -Action install -AgentSource '$Agent' -ExpectedSha256 $($in.agentSha256) -ConfigSource '$cfgA' -ExpectedConfigSha256 $cfgSha -EnrollmentTokenSecure (ConvertTo-SecureString `$env:VD_TEST_TOKEN -AsPlainText -Force)" 2>&1 | Out-String).Trim()
+ $env:VD_TEST_TOKEN=$null; $o=$o.Replace($tok,'<token>'); Start-Sleep 2; $held=@(Receive-Job $job -ErrorAction SilentlyContinue) -join ','; Stop-Job $job -ErrorAction SilentlyContinue; Remove-Job $job -Force -ErrorAction SilentlyContinue
  $left=Test-Path -LiteralPath "$DataDir\enroll.token"; Start-Sleep 1; $left2=Test-Path -LiteralPath "$DataDir\enroll.token"; Save-Text 'w4-3.txt' "holder=$held`ntokenFileAfterInstall=$left afterRelease=$left2`noutput=$o" | Out-Null
  Remove-Item -LiteralPath "$DataDir\enroll.token" -Force -ErrorAction SilentlyContinue; Reset-Install
  if($held -notmatch 'HELD'){ return (Blocked "the holder did not grab the file in time (holder=$held): result not meaningful; output=$o") }
@@ -108,10 +108,10 @@ Step 'W4-3' 'token file cannot be wiped (held open exclusively): install must no
 # ---------------- phase 4: real install with a token as SecureString, observed ----------------
 $script:DevId=$null; $tokSeen=$false
 Step 'W4-1' 'enrolment token never appears in any command line, task definition, file, log or event' {
- $tok=(Ctl '/control/token').token; $t0=Get-Date; $cmdlog=Join-Path $Work 'cmdlines.txt'; Remove-Item $cmdlog -Force -ErrorAction SilentlyContinue
+ $tok=(Ctl '/control/token').token; $env:VD_TEST_TOKEN=$tok; $t0=Get-Date; $cmdlog=Join-Path $Work 'cmdlines.txt'; Remove-Item $cmdlog -Force -ErrorAction SilentlyContinue
  $job=Start-Job -ScriptBlock { param($f) while($true){ try{ Get-CimInstance Win32_Process | ForEach-Object { $_.CommandLine } | Out-File -Append -Encoding utf8 -FilePath $f }catch{}; Start-Sleep -Milliseconds 120 } } -ArgumentList $cmdlog
- $o=(& $PS51 -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -Command "& '$Installer' -Action install -AgentSource '$Agent' -ExpectedSha256 $($in.agentSha256) -ConfigSource '$cfgA' -ExpectedConfigSha256 $cfgSha -EnrollmentTokenSecure (ConvertTo-SecureString '$tok' -AsPlainText -Force)" 2>&1 | Out-String).Trim()
- Stop-Job $job -ErrorAction SilentlyContinue; Remove-Job $job -Force -ErrorAction SilentlyContinue
+ $o=(& $PS51 -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -Command "& '$Installer' -Action install -AgentSource '$Agent' -ExpectedSha256 $($in.agentSha256) -ConfigSource '$cfgA' -ExpectedConfigSha256 $cfgSha -EnrollmentTokenSecure (ConvertTo-SecureString `$env:VD_TEST_TOKEN -AsPlainText -Force)" 2>&1 | Out-String).Trim()
+ Stop-Job $job -ErrorAction SilentlyContinue; Remove-Job $job -Force -ErrorAction SilentlyContinue; $env:VD_TEST_TOKEN=$null
  $hits=@(); $cl=if(Test-Path $cmdlog){ Get-Content -Raw $cmdlog } else { '' }; if($cl.Contains($tok)){$hits+='process command line'}; if($o.Contains($tok)){$hits+='installer output'}
  foreach($t in @(Get-ScheduledTask | Where-Object { $_.TaskName -like 'VeloDesk*' })){ $x=(Export-ScheduledTask -TaskName $t.TaskName); if($x.Contains($tok)){$hits+="task $($t.TaskName)"} }
  foreach($d in @($InstDir,$DataDir)){ foreach($f in @(Get-ChildItem -LiteralPath $d -Recurse -Force -File -ErrorAction SilentlyContinue)){ try{ if(([IO.File]::ReadAllText($f.FullName)).Contains($tok)){$hits+="file $($f.FullName)"} }catch{} } }
