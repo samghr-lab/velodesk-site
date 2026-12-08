@@ -25,7 +25,7 @@ const port = Number(arg("port", 8443)), ctlPort = Number(arg("control", 8444)), 
 const pub = (priv) => crypto.createPublicKey(priv).export({ type: "spki", format: "pem" });
 
 const w = await world({ startMs: Date.now() }); setInterval(() => { w.clock.t = Date.now(); }, 50).unref();   // real clock: the agent signs with real time
-const strict = (e) => w.chain.append(e), settled = [], log = [], counts = {}, pending = [], enrolled = []; let mode = "normal", lastOrder = null, tlsErrors = 0, canaryHits = 0;
+const strict = (e) => w.chain.append(e), settled = [], log = [], counts = {}, pending = [], enrolled = []; let mode = "normal", lastOrder = null, tlsErrors = 0, canaryHits = 0, tcpConns = 0, tlsConns = 0;
 const runStart = createRunStart({ store: w.store, authority: w.authority, devices: w.devices, auditStrict: strict, audit: w.chain.sink, now: w.now }), limiter = createLimiter({ store: w.store, now: w.now });
 const orders = createOrderService({ store: w.store, devices: w.devices, runStart, authority: w.authority, signer: { kid: "x1", privateKeyPem: keys.exec }, auditStrict: strict, audit: w.chain.sink, limiter, persons: w.persons, now: w.now, confirmed: Object.freeze({ dns: true }) });
 const auth = createDeviceAuth({ store: w.store, devices: w.devices, now: w.now }), updates = createAgentUpdateService({ store: w.store, releasePublicKeys: { r1: pub(keys.release) }, auditStrict: strict, now: w.now });
@@ -56,7 +56,7 @@ const server = https.createServer(tls, async (q, a) => {
   } catch { /* keep the genuine response */ }
   a.writeHead(r.status, r.headers); a.end(out); done(r.status);
 });
-server.on("tlsClientError", () => { tlsErrors++; });
+server.on("tlsClientError", () => { tlsErrors++; }); server.on("connection", () => { tcpConns++; }); server.on("secureConnection", () => { tlsConns++; });
 
 const ctl = http.createServer(async (q, a) => {
   const send = (s, o) => { a.writeHead(s, { "content-type": "application/json" }); a.end(JSON.stringify(o)); };
@@ -71,8 +71,8 @@ const ctl = http.createServer(async (q, a) => {
     const r = await updates.publish({ manifest: m, sig: signBytes(canonicalJson(m), keys.release), bytes }); return send(200, { ok: !!r.ok, reason: r.reason || null, sha256: m.sha256, size: m.size });
   }
   if (p === "/control/mode") { mode = String(b.mode || "normal"); return send(200, { mode }); }
-  if (p === "/control/reset-log") { log.length = 0; for (const k of Object.keys(counts)) delete counts[k]; tlsErrors = 0; canaryHits = 0; return send(200, { ok: true }); }
-  if (p === "/control/state") { const os = {}; for (const s of settled) { const o = await orders.get(T, s.runId); os[s.runId] = o && o.state; } return send(200, { mode, counts, tlsErrors, canaryHits, pending: pending.length, enrolled, orderStates: os, settled, log: log.slice(-200), tenantId: T }); }
+  if (p === "/control/reset-log") { log.length = 0; for (const k of Object.keys(counts)) delete counts[k]; tlsErrors = 0; canaryHits = 0; tcpConns = 0; tlsConns = 0; return send(200, { ok: true }); }
+  if (p === "/control/state") { const os = {}; for (const s of settled) { const o = await orders.get(T, s.runId); os[s.runId] = o && o.state; } return send(200, { mode, counts, tlsErrors, tcpConns, tlsConns, canaryHits, pending: pending.length, enrolled, orderStates: os, settled, log: log.slice(-200), tenantId: T }); }
   if (p === "/control/shutdown") { send(200, { ok: true }); setTimeout(() => process.exit(0), 100); return; }
   send(404, { error: "not_found" });
 });

@@ -569,11 +569,11 @@ switch($Mode){
  'enroll'{
   $rc=Read-VdConfig $ConfigPath; if(-not $rc.ok){Write-Output "config: $($rc.reason)";exit 1}
   $EnrollmentToken=Get-VdEnrollmentToken $StateDir ''   # the token comes ONLY from the protected file enroll.token (there is no token parameter); it is wiped here, before the network is touched
-  if($EnrollmentToken -notmatch '^[A-Za-z0-9_-]{43}$'){Write-Output 'Enrolment needs a valid token (43 characters) in enroll.token from the company administrator.';exit 1}
+  if($EnrollmentToken -notmatch '^[A-Za-z0-9_-]{43}$'){Write-VdLog $StateDir 'enroll failed: no valid token in enroll.token (missing, unreadable or not wipeable)'; Write-Output 'Enrolment needs a valid token (43 characters) in enroll.token from the company administrator.';exit 1}
   $key=Get-DeviceKey $KeyName ([bool]$Tpm)
   $body=ConvertTo-Canonical @{token=$EnrollmentToken;publicKeyPem=(Get-PublicKeyPem $key);keyStorage=$(if($Tpm){'tpm'}else{'software'});hostname=$env:COMPUTERNAME.ToLowerInvariant();osBuild=[string][Environment]::OSVersion.Version.Build}
   $er=Send-VdHttp (([string]$rc.config.platformUrl).TrimEnd('/')+'/api/device/enroll') $body @{} $MaxApiBytes 60000
-  if($er.status -eq 200 -and -not $er.reason){ Write-Output $er.text; exit 0 } else { Write-Output 'enrolment refused or unreachable'; exit 1 }
+  if($er.status -eq 200 -and -not $er.reason){ Write-VdLog $StateDir 'enroll ok'; Write-Output $er.text; exit 0 } else { Write-VdLog $StateDir ("enroll failed: status=$($er.status) reason=$($er.reason) detail=$($er.detail)"); Write-Output 'enrolment refused or unreachable'; exit 1 }
  }
  'update'{
   $lock=Enter-VdLock $StateDir 30000; if($null -eq $lock){Write-Output 'busy';exit 0}
