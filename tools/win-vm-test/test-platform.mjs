@@ -13,6 +13,7 @@ import { createDeviceApi } from "../../lib/platform/device-http.mjs";
 import { createLimiter } from "../../lib/platform/ratelimit.mjs";
 import { createAgentUpdateService, RELEASE_SCHEMA } from "../../lib/platform/agent-update.mjs";
 import { signBytes, canonicalJson } from "../../lib/integrity/manifest.mjs";
+import { signExecRequest } from "../../lib/platform/exec-request.mjs";
 
 const arg = (n, d) => { const i = process.argv.indexOf("--" + n); return i > 0 ? process.argv[i + 1] : d; };
 if (process.env.VELODESK_TEST_PLATFORM !== "1") { console.error("refused: VELODESK_TEST_PLATFORM=1 is required (TEST-ONLY platform)"); process.exit(2); }
@@ -25,7 +26,7 @@ const port = Number(arg("port", 8443)), ctlPort = Number(arg("control", 8444)), 
 const pub = (priv) => crypto.createPublicKey(priv).export({ type: "spki", format: "pem" });
 
 const w = await world({ startMs: Date.now() }); setInterval(() => { w.clock.t = Date.now(); }, 50).unref();   // real clock: the agent signs with real time
-const strict = (e) => w.chain.append(e), settled = [], log = [], counts = {}, pending = [], enrolled = []; let mode = "normal", lastOrder = null, tlsErrors = 0, canaryHits = 0, tcpConns = 0, tlsConns = 0;
+const strict = (e) => w.chain.append(e), settled = [], log = [], counts = {}, pending = [], enrolled = [], forged = []; let mode = "normal", lastOrder = null, tlsErrors = 0, canaryHits = 0, tcpConns = 0, tlsConns = 0;
 const runStart = createRunStart({ store: w.store, authority: w.authority, devices: w.devices, auditStrict: strict, audit: w.chain.sink, now: w.now }), limiter = createLimiter({ store: w.store, now: w.now });
 const orders = createOrderService({ store: w.store, devices: w.devices, runStart, authority: w.authority, signer: { kid: "x1", privateKeyPem: keys.exec }, auditStrict: strict, audit: w.chain.sink, limiter, persons: w.persons, now: w.now, confirmed: Object.freeze({ dns: true }) });
 const auth = createDeviceAuth({ store: w.store, devices: w.devices, now: w.now }), updates = createAgentUpdateService({ store: w.store, releasePublicKeys: { r1: pub(keys.release) }, auditStrict: strict, now: w.now });
@@ -39,18 +40,19 @@ const server = https.createServer(tls, async (q, a) => {
   let body; try { body = await readBody(q); } catch { a.writeHead(413); return a.end(); }
   const route = String(q.url).split("?")[0], entry = { t: Date.now(), route, mode, device: q.headers["x-vd-device"] || null }; counts[route] = (counts[route] || 0) + 1;
   const done = (s) => { entry.status = s; log.push(entry); if (log.length > 500) log.shift(); };
-  if (route.startsWith("/api/device/") && mode !== "normal" && !["tamper-download", "tamper-check-sig", "replay", "tamper-order"].includes(mode)) {
+  if (route.startsWith("/api/device/") && mode !== "normal" && !["tamper-download", "tamper-check-sig", "replay", "tamper-order", "hold-result"].includes(mode)) {
     if (mode === "big") { a.writeHead(200, { "content-type": "application/json" }); a.end("{\"pad\":\"" + "x".repeat(66 * 1024) + "\"}"); return done(200); }
     if (mode === "gzip") { a.writeHead(200, { "content-type": "application/json", "content-encoding": "gzip" }); a.end(zlib.gzipSync("{\"release\":null}")); return done(200); }
     if (mode === "redirect") { a.writeHead(302, { location: canaryUrl }); a.end(); return done(302); }
     if (mode === "endless") { a.writeHead(200, { "content-type": "application/json" }); const t = setInterval(() => { if (!a.write("y".repeat(65536))) return; }, 0); a.on("close", () => clearInterval(t)); return done(200); }
     if (mode === "drip") { a.writeHead(200, { "content-type": "application/json" }); const t = setInterval(() => a.write(" "), 500); a.on("close", () => clearInterval(t)); setTimeout(() => { clearInterval(t); a.end("{}"); }, 90_000).unref(); return done(200); }
   }
+  if (mode === "hold-result" && route === "/api/device/result") { const tm = setTimeout(() => { try { a.writeHead(503); a.end(); } catch {} }, 120_000); a.on("close", () => clearTimeout(tm)); return done(0); }   // the platform never answers: the agent is stuck right after its run
   const r = await api({ method: q.method, path: route, headers: q.headers, body, ip: q.socket.remoteAddress });
   let out = r.body;
   try {
     if (route === "/api/device/enroll" && r.status === 200) { const j = JSON.parse(r.body); enrolled.push({ t: Date.now(), deviceId: j.deviceId, state: j.state }); if (j.state === "pending") pending.push({ deviceId: j.deviceId, fingerprint: j.fingerprint }); }
-    if (route === "/api/device/claim" && r.status === 200) { const j = JSON.parse(r.body); if (mode === "replay" && lastOrder && !j.order) out = JSON.stringify({ order: lastOrder }); else if (j.order) { lastOrder = structuredClone(j.order); if (mode === "tamper-order") { j.order.fixId = "audio"; out = JSON.stringify(j); } } }
+    if (route === "/api/device/claim" && r.status === 200) { const j = JSON.parse(r.body); if (!j.order && forged.length) { out = JSON.stringify({ order: forged.shift() }); a.writeHead(r.status, r.headers); a.end(out); return done(r.status); } if (mode === "replay" && lastOrder && !j.order) out = JSON.stringify({ order: lastOrder }); else if (j.order) { lastOrder = structuredClone(j.order); if (mode === "tamper-order") { j.order.fixId = "audio"; out = JSON.stringify(j); } } }
     if (route === "/api/device/update/download" && mode === "tamper-download" && r.status === 200) { const j = JSON.parse(r.body), b = Buffer.from(j.contentBase64, "base64"); b[b.length - 1] ^= 0x01; out = JSON.stringify({ contentBase64: b.toString("base64") }); }
     if (route === "/api/device/update/check" && mode === "tamper-check-sig" && r.status === 200) { const j = JSON.parse(r.body); if (j.release) { j.release.sig = (j.release.sig[0] === "A" ? "B" : "A") + j.release.sig.slice(1); out = JSON.stringify(j); } }
   } catch { /* keep the genuine response */ }
@@ -63,7 +65,12 @@ const ctl = http.createServer(async (q, a) => {
   if (q.headers["x-test-control"] !== secret) return send(403, { error: "forbidden" });
   let b = {}; try { const t = await readBody(q, 4_000_000); b = t ? JSON.parse(t) : {}; } catch { return send(400, { error: "bad_json" }); }
   const p = String(q.url).split("?")[0];
-  if (p === "/control/token") return send(200, { token: (await w.devices.issueEnrollmentToken({ tenantId: T, deviceClass: "managed", actor: "admin:setup" })).token });
+  if (p === "/control/token") { const r = await w.devices.issueEnrollmentToken({ tenantId: T, deviceClass: b.deviceClass || "managed", actor: "admin:setup" }); return send(200, { token: r.token, ok: !!r.ok, reason: r.reason || null }); }
+  if (p === "/control/revoke-token") { const r = await w.devices.revokeEnrollmentToken({ tenantId: T, token: String(b.token || ""), actor: "admin:setup" }); return send(200, { ok: !!r.ok, reason: r.reason || null }); }
+  if (p === "/control/order") { const o = await orders.get(T, String(b.runId || "")); return send(200, { found: !!o, state: o && o.state, status: o && o.status }); }
+  if (p === "/control/forge-order") {   // HARNESS ONLY: a validly SIGNED request that the real order service would never create (human-category fix, wrong device, expired): the agent must refuse it by ITS OWN policy
+    const now = Date.now(), req = signExecRequest({ kid: "x1", tenantId: T, deviceId: String(b.deviceId), fixId: String(b.fixId), runId: "rn_" + crypto.randomBytes(16).toString("hex"), ticketNo: 7, category: b.category || "approved", approvalId: (b.category || "approved") === "approved" ? "ap_forged1" : null, issuedAt: now + Number(b.issuedOffsetMs || 0), notAfter: now + Number(b.notAfterOffsetMs || 240_000), nonce: crypto.randomBytes(32).toString("base64url") }, { privateKeyPem: keys.exec }); forged.push(req); return send(200, { queued: forged.length, runId: req.runId });
+  }
   if (p === "/control/approve") { const out = []; while (pending.length) { const d = pending.shift(); out.push({ deviceId: d.deviceId, result: await w.devices.approve({ deviceId: d.deviceId, actor: "admin:setup", expectedFingerprint: d.fingerprint }) }); } return send(200, { approved: out }); }
   if (p === "/control/enqueue") { const r = await orders.enqueue({ tenantId: T, ticketNo: Number(b.ticketNo || 7), deviceId: String(b.deviceId || ""), fixId: String(b.fixId || ""), requesterRef: w.P.emp }); return send(200, { ok: !!r.ok, reason: r.reason || null, runId: r.runId || (r.order && r.order.runId) || null }); }
   if (p === "/control/publish") {
@@ -72,7 +79,7 @@ const ctl = http.createServer(async (q, a) => {
   }
   if (p === "/control/mode") { mode = String(b.mode || "normal"); return send(200, { mode }); }
   if (p === "/control/reset-log") { log.length = 0; for (const k of Object.keys(counts)) delete counts[k]; tlsErrors = 0; canaryHits = 0; tcpConns = 0; tlsConns = 0; return send(200, { ok: true }); }
-  if (p === "/control/state") { const os = {}; for (const s of settled) { const o = await orders.get(T, s.runId); os[s.runId] = o && o.state; } return send(200, { mode, counts, tlsErrors, tcpConns, tlsConns, canaryHits, pending: pending.length, enrolled, orderStates: os, settled, log: log.slice(-200), tenantId: T }); }
+  if (p === "/control/state") { const os = {}; const records = []; for (const e of enrolled) { const g = await w.devices.getActive(e.deviceId); records.push({ deviceId: e.deviceId, keyStorage: g.ok ? g.device.keyStorage : null, keyStorageAttested: g.ok ? g.device.keyStorageAttested : null }); } for (const s of settled) { const o = await orders.get(T, s.runId); os[s.runId] = o && o.state; } return send(200, { mode, counts, tlsErrors, tcpConns, tlsConns, canaryHits, pending: pending.length, enrolled, records, orderStates: os, settled, log: log.slice(-200), tenantId: T }); }
   if (p === "/control/shutdown") { send(200, { ok: true }); setTimeout(() => process.exit(0), 100); return; }
   send(404, { error: "not_found" });
 });

@@ -37,6 +37,16 @@ jobs:
         shell: powershell
         run: |
           .\tools\win-vm-test\Run-Phase4567.ps1 -Inputs "$env:RUNNER_TEMP\vd\cfg\inputs.json" -Pki "$env:RUNNER_TEMP\vd\pki" -Evidence "$env:RUNNER_TEMP\vd\ev"
+      - name: Hardening evidence (R-12, R-13, R-19, DNS, W6-5b, W7, policy)
+        if: always()
+        shell: powershell
+        run: |
+          node tools\win-vm-test\make-test-config.mjs "$env:RUNNER_TEMP\vd\cfg2" "https://localhost:8443" "acme-corp"
+          .\tools\win-vm-test\Run-Hardening.ps1 -Inputs "$env:RUNNER_TEMP\vd\cfg2\inputs.json" -Pki "$env:RUNNER_TEMP\vd\pki" -Evidence "$env:RUNNER_TEMP\vd\ev-h"
+      - name: Show hardening results
+        if: always()
+        shell: powershell
+        run: Get-Content "$env:RUNNER_TEMP\vd\ev-h\results.md" -ErrorAction SilentlyContinue
       - name: Show results
         if: always()
         shell: powershell
@@ -45,5 +55,7 @@ jobs:
         if: always()
         with:
           name: s5-p4567-evidence-windows-2025
-          path: ${{ runner.temp }}/vd/ev
+          path: |
+            ${{ runner.temp }}/vd/ev
+            ${{ runner.temp }}/vd/ev-h
           retention-days: 14

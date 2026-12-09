@@ -320,12 +320,20 @@ function Test-VdSignature([byte[]]$Data,[string]$SigB64u,[string]$Pem){
 function Test-VdConfig($c){
  if($null -eq $c){return 'no_config'}
  if([string]$c.platformUrl -notmatch '^https://[A-Za-z0-9.-]+(:\d{1,5})?/?$'){return 'platform_url_must_be_https'}
- if([string]$c.tenantId -notmatch $TenantRe){return 'bad_tenant'}; if([string]$c.deviceId -notmatch $DeviceRe){return 'bad_device'}
+ if([string]$c.tenantId -notmatch $TenantRe){return 'bad_tenant'}; if(-not [string]::IsNullOrEmpty([string]$c.deviceId) -and [string]$c.deviceId -notmatch $DeviceRe){return 'bad_device'}   # OPTIONAL since R-19: the enrolled id is persisted in device-id.txt
  foreach($set in @('execKeys','releaseKeys')){ $m=$c.$set; if($null -eq $m){return "no_$set"}; $n=0; foreach($p in $m.PSObject.Properties){ $n++; if([string]$p.Name -notmatch $KidRe){return "bad_kid_in_$set"}; $k=ConvertFrom-VdSpkiPem ([string]$p.Value); if($null -eq $k){return "bad_key_in_$set"}; $k.Dispose() }; if($n -lt 1){return "empty_$set"} }
  if(-not ($c.version -is [int] -or $c.version -is [long])){return 'bad_version'}
  return $null
 }
 function Read-VdConfig([string]$Path){ try{ $c=Get-Content -Raw -Encoding UTF8 -LiteralPath $Path | ConvertFrom-Json }catch{ return @{ok=$false;reason='unreadable_config'} }; $p=Test-VdConfig $c; if($p){return @{ok=$false;reason=$p}}; return @{ok=$true;config=$c} }
+# R-19: the device id is assigned by the server at enrolment. Effective id = config value if present, else device-id.txt written by a successful enrolment. Both present and different = refuse.
+function Get-VdStoredDeviceId([string]$StateDir){ $f=Join-Path $StateDir 'device-id.txt'; if(-not (Test-Path -LiteralPath $f)){return @{ok=$true;id=$null}}; $t=''; try{ $t=([System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($f))).Trim() }catch{ return @{ok=$false;reason='bad_device_state'} }; if($t.Length -gt 64 -or $t -cnotmatch $DeviceRe){return @{ok=$false;reason='bad_device_state'}}; return @{ok=$true;id=$t} }
+function Resolve-VdDeviceId($Cfg,[string]$StateDir){
+ $s=Get-VdStoredDeviceId $StateDir; if(-not $s.ok){return @{ok=$false;reason=$s.reason}}; $c=[string]$Cfg.deviceId
+ if(-not [string]::IsNullOrEmpty($c)){ if($null -ne $s.id -and $s.id -cne $c){return @{ok=$false;reason='device_id_mismatch'}}; return @{ok=$true;id=$c} }
+ if($null -eq $s.id){return @{ok=$false;reason='not_enrolled'}}; return @{ok=$true;id=$s.id}
+}
+function Save-VdDeviceId([string]$StateDir,[string]$Id){ if($Id -cnotmatch $DeviceRe){return $false}; try{ $f=Join-Path $StateDir 'device-id.txt'; $tmp=$f+'.tmp'; [System.IO.File]::WriteAllBytes($tmp,[System.Text.Encoding]::ASCII.GetBytes($Id)); [System.IO.File]::Copy($tmp,$f,$true); Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue; return $true }catch{ return $false } }
 function Get-VdKeyMap($obj){ $h=@{}; foreach($p in $obj.PSObject.Properties){ $h[[string]$p.Name]=[string]$p.Value }; return $h }
 
 # ---------- signed execution request: mirror of lib/platform/exec-request.mjs verifyExecRequest (interop is tested against the Node code) ----------
@@ -456,6 +464,7 @@ function Install-VdUpdate([string]$ScriptPath,[byte[]]$Bytes,$Manifest,[string]$
 }
 # crash-loop guard: a freshly installed version that never completes a cycle is rolled back after 3 starts
 function Invoke-VdHealthGate([string]$StateDir,[string]$ScriptPath){
+ if($env:VD_LAUNCHER_ACTIVE -ceq '1'){return 'launcher'}   # R-12: the Launcher (a separate, stable script) owns the counting and the rollback; counting here as well would halve the allowance
  $f=Join-Path $StateDir 'update-pending-health.txt'; if(-not (Test-Path -LiteralPath $f)){return 'none'}
  $line=[string](Get-Content -LiteralPath $f -Encoding ASCII | Select-Object -First 1); $m=[regex]::Match($line,'^(\d{1,9}) (\d{1,3})$'); $n=if($m.Success){[int]$m.Groups[2].Value+1}else{99}
  if($n -le 3){ Set-Content -LiteralPath $f -Value ("{0} {1}" -f $m.Groups[1].Value,$n) -Encoding ASCII; return 'counted' }
@@ -537,6 +546,7 @@ function Invoke-VdCycle([string]$ConfigFile,[string]$ScriptPath){
  $dir=Split-Path -Parent $ConfigFile; if(Test-Path -LiteralPath (Join-Path $dir 'disabled')){return 'disabled'}
  $gate=Invoke-VdHealthGate $dir $ScriptPath; if($gate -in @('rolled_back','rollback_failed','no_previous')){ Write-VdLog $dir "health gate: $gate"; return "health_gate:$gate" }
  $rc=Read-VdConfig $ConfigFile; if(-not $rc.ok){Write-VdLog $dir "config refused: $($rc.reason)"; return 'bad_config'}; $cfg=$rc.config
+ $di=Resolve-VdDeviceId $cfg $dir; if(-not $di.ok){Write-VdLog $dir "device id refused: $($di.reason)"; return "bad_device_id:$($di.reason)"}; $cfg | Add-Member -NotePropertyName deviceId -NotePropertyValue $di.id -Force
  $key=Get-DeviceKey $KeyName ([bool]$Tpm)
  Send-VdPendingResults $cfg $key $dir
  $c=Invoke-VdApi $cfg $key '/api/device/claim' @{agentVersion=$AgentVersion}
@@ -573,11 +583,11 @@ switch($Mode){
   $key=Get-DeviceKey $KeyName ([bool]$Tpm)
   $body=ConvertTo-Canonical @{token=$EnrollmentToken;publicKeyPem=(Get-PublicKeyPem $key);keyStorage=$(if($Tpm){'tpm'}else{'software'});hostname=$env:COMPUTERNAME.ToLowerInvariant();osBuild=[string][Environment]::OSVersion.Version.Build}
   $er=Send-VdHttp (([string]$rc.config.platformUrl).TrimEnd('/')+'/api/device/enroll') $body @{} $MaxApiBytes 60000
-  if($er.status -eq 200 -and -not $er.reason){ Write-VdLog $StateDir 'enroll ok'; Write-Output $er.text; exit 0 } else { Write-VdLog $StateDir ("enroll failed: status=$($er.status) reason=$($er.reason) detail=$($er.detail)"); Write-Output 'enrolment refused or unreachable'; exit 1 }
+  if($er.status -eq 200 -and -not $er.reason){ $newId=$null; try{ $newId=[string](($er.text | ConvertFrom-Json).deviceId) }catch{}; $cur=Resolve-VdDeviceId $rc.config $StateDir; if(-not [string]::IsNullOrEmpty([string]$rc.config.deviceId) -and $newId -cne [string]$rc.config.deviceId){ Write-VdLog $StateDir "enroll ok but the server id differs from the pinned config id: not stored"; Write-Output $er.text; exit 1 }; if(-not (Save-VdDeviceId $StateDir $newId)){ Write-VdLog $StateDir 'enroll ok but the device id could not be stored'; Write-Output $er.text; exit 1 }; Write-VdLog $StateDir 'enroll ok (device id stored)'; Write-Output $er.text; exit 0 } else { Write-VdLog $StateDir ("enroll failed: status=$($er.status) reason=$($er.reason) detail=$($er.detail)"); Write-Output 'enrolment refused or unreachable'; exit 1 }
  }
  'update'{
   $lock=Enter-VdLock $StateDir 30000; if($null -eq $lock){Write-Output 'busy';exit 0}
-  $rc=Read-VdConfig $ConfigPath; if(-not $rc.ok){Write-Output "config: $($rc.reason)";exit 1}; $cfg=$rc.config; $key=Get-DeviceKey $KeyName ([bool]$Tpm)
+  $rc=Read-VdConfig $ConfigPath; if(-not $rc.ok){Write-Output "config: $($rc.reason)";exit 1}; $cfg=$rc.config; $di=Resolve-VdDeviceId $cfg $StateDir; if(-not $di.ok){Write-VdLog $StateDir "device id refused: $($di.reason)"; Write-Output "device id: $($di.reason)"; exit 1}; $cfg | Add-Member -NotePropertyName deviceId -NotePropertyValue $di.id -Force; $key=Get-DeviceKey $KeyName ([bool]$Tpm)
   $u=Invoke-VdApi $cfg $key '/api/device/update/check' @{currentVersion=$AgentVersion}; if(-not $u.ok -or $null -eq $u.json -or $null -eq $u.json.release){Write-Output 'no update';exit 0}
   $floor=Get-VdVersionFloor $StateDir; $v=Test-VdRelease $u.json.release $cfg $AgentVersion $floor (Get-VdUtcMs); if(-not $v.ok){Write-VdLog $StateDir "update refused: $($v.reason)"; Write-Output "update refused: $($v.reason)"; exit 1}
   $d=Invoke-VdApi $cfg $key '/api/device/update/download' @{version=[int]$u.json.release.manifest.version} $MaxDownloadBytes; if(-not $d.ok -or $null -eq $d.json -or $d.json.contentBase64 -isnot [string]){Write-Output 'download failed';exit 1}

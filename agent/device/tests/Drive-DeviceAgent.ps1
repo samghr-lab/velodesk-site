@@ -22,6 +22,10 @@ switch($t_case.op){
  'token' { $t_res=@(); foreach($t_x in $t_case.cases){ $t_d=Join-Path $t_case.dir ([guid]::NewGuid().ToString('N')); New-Item -ItemType Directory -Force -Path $t_d | Out-Null; $t_f=Join-Path $t_d 'enroll.token'; if($null -ne $t_x.file){ [IO.File]::WriteAllText($t_f,[string]$t_x.file) }
      $t_tok=Get-VdEnrollmentToken $t_d $t_x.param; $t_res+=,@{token=$t_tok;fileLeft=(Test-Path -LiteralPath $t_f)} }; $t_out.results=$t_res }
  'http' { $t_res=@(); foreach($t_x in $t_case.cases){ $t_sw=[Diagnostics.Stopwatch]::StartNew(); $t_r=Send-VdHttp ([string]$t_x.url) ([string]$t_x.body) @{'x-test'='1'} ([int]$t_x.cap) ([int]$t_x.deadlineMs); $t_res+=,@{status=$t_r.status;reason=$t_r.reason;detail=$t_r.detail;len=$(if($t_r.text){$t_r.text.Length}else{0});ms=$t_sw.ElapsedMilliseconds} }; $t_out.results=$t_res }
+ 'devid' { $t_res=@(); foreach($t_x in $t_case.cases){ $t_d=Join-Path $t_case.dir ([guid]::NewGuid().ToString('N')); New-Item -ItemType Directory -Force -Path $t_d | Out-Null
+     if($null -ne $t_x.stateFile){ [System.IO.File]::WriteAllBytes((Join-Path $t_d 'device-id.txt'),[System.Text.Encoding]::ASCII.GetBytes([string]$t_x.stateFile)) }
+     $t_c=[pscustomobject]@{deviceId=$t_x.cfgDeviceId}; $t_v=Resolve-VdDeviceId $t_c $t_d; $t_res+=,@{ok=$t_v.ok;id=$t_v.id;reason=$t_v.reason} }; $t_out.results=$t_res }
+ 'savedev' { $t_d=Join-Path $t_case.dir ([guid]::NewGuid().ToString('N')); New-Item -ItemType Directory -Force -Path $t_d | Out-Null; $t_res=@(); foreach($t_id in $t_case.ids){ $t_s=Save-VdDeviceId $t_d $t_id; $t_g=Get-VdStoredDeviceId $t_d; $t_res+=,@{saved=$t_s;stored=$t_g.id;ok=$t_g.ok;leftover=(Test-Path -LiteralPath (Join-Path $t_d 'device-id.txt.tmp'))} }; $t_out.results=$t_res }
  default { throw 'bad op' }
 }
 $t_out | ConvertTo-Json -Depth 8 -Compress

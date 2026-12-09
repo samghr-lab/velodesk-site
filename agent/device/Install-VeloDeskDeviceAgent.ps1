@@ -56,21 +56,21 @@ function Test-VdVersionAllowed([int]$SourceVersion,[int]$Floor,[int]$Installed){
  if($Installed -gt 0 -and $SourceVersion -lt $Installed){return 'downgrade_refused'}
  return $null
 }
-function Get-VdTaskPlan([string]$Name,[string]$AgentPath,[string]$ConfigPath){
+function Get-VdTaskPlan([string]$Name,[string]$AgentPath,[string]$ConfigPath,[string]$LauncherPath){
  $ps='%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe'
- $common='-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "'+$AgentPath+'"'
+ $common='-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "'+$LauncherPath+'"'   # R-12: the tasks run the stable Launcher, which runs the Agent as a child (crash-loop rollback without the Agent's help)
  return @(
-  @{name=$Name;execute=$ps;arguments=($common+' -Mode run-once -ConfigPath "'+$ConfigPath+'"');trigger=@{kind='repeat';everyMinutes=1};principal=@{sid=$SidSystem;runLevel='Highest'};settings=@{multipleInstances='IgnoreNew';executionTimeLimitMinutes=10;startWhenAvailable=$true;allowOnBatteries=$true}},
-  @{name=($Name+' Update');execute=$ps;arguments=($common+' -Mode update -ConfigPath "'+$ConfigPath+'"');trigger=@{kind='daily';at='03:30'};principal=@{sid=$SidSystem;runLevel='Highest'};settings=@{multipleInstances='IgnoreNew';executionTimeLimitMinutes=10;startWhenAvailable=$true;allowOnBatteries=$true}}
+  @{name=$Name;execute=$ps;arguments=($common+' -Mode run-once -AgentPath "'+$AgentPath+'" -ConfigPath "'+$ConfigPath+'"');trigger=@{kind='repeat';everyMinutes=1};principal=@{sid=$SidSystem;runLevel='Highest'};settings=@{multipleInstances='IgnoreNew';executionTimeLimitMinutes=10;startWhenAvailable=$true;allowOnBatteries=$true}},
+  @{name=($Name+' Update');execute=$ps;arguments=($common+' -Mode update -AgentPath "'+$AgentPath+'" -ConfigPath "'+$ConfigPath+'"');trigger=@{kind='daily';at='03:30'};principal=@{sid=$SidSystem;runLevel='Highest'};settings=@{multipleInstances='IgnoreNew';executionTimeLimitMinutes=10;startWhenAvailable=$true;allowOnBatteries=$true}}
  )
 }
 function Get-VdInstallPlan([string]$InstallDir,[string]$DataDir,[string]$TaskName){
  $d=Get-VdDefaultDirs; if(-not $InstallDir){$InstallDir=$d.install}; if(-not $DataDir){$DataDir=$d.data}
  foreach($x in @($InstallDir,$DataDir)){ $p=Test-VdSafeInstallPath $x; if($p){ return @{ok=$false;reason="$p`:$x"} } }
  if($InstallDir.TrimEnd('\') -ieq $DataDir.TrimEnd('\')){return @{ok=$false;reason='install_and_data_must_differ'}}
- $agent=$InstallDir.TrimEnd('\')+'\VeloDesk-DeviceAgent.ps1'; $cfg=$DataDir.TrimEnd('\')+'\agent.json'
+ $agent=$InstallDir.TrimEnd('\')+'\VeloDesk-DeviceAgent.ps1'; $launcher=$InstallDir.TrimEnd('\')+'\VeloDesk-DeviceLauncher.ps1'; $cfg=$DataDir.TrimEnd('\')+'\agent.json'
  $acl=@{inheritance='removed';grants=@(@{sid=$SidSystem;rights='FullControl'},@{sid=$SidAdmins;rights='FullControl'})}
- return @{ok=$true;installDir=$InstallDir;dataDir=$DataDir;agentPath=$agent;configPath=$cfg;acl=$acl;tasks=(Get-VdTaskPlan $TaskName $agent $cfg)}
+ return @{ok=$true;installDir=$InstallDir;dataDir=$DataDir;agentPath=$agent;launcherPath=$launcher;configPath=$cfg;acl=$acl;tasks=(Get-VdTaskPlan $TaskName $agent $cfg $launcher)}
 }
 if($MyInvocation.InvocationName -eq '.'){return}   # dot-sourced by the tests: functions only
 
@@ -100,10 +100,16 @@ function Set-VdLockedAcl([string]$Dir){
  foreach($r in @((Get-Acl -LiteralPath $Dir).Access)){ $sid=$r.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value; if($AllowedAclSids -cnotcontains $sid){ & icacls.exe $Dir /remove:g "*$sid" | Out-Null } }   # leftovers from a pre-existing directory root
  Assert-VdTreeAcl $Dir
 }
+function Register-VdDeleteAtReboot([string]$Path){   # R-13 fallback for a file that stays locked: the OS removes it at the next boot (needs administrator rights). Not a secure erase.
+ try{ if(-not ('VdNative.Mv' -as [type])){ Add-Type -Namespace VdNative -Name Mv -MemberDefinition '[System.Runtime.InteropServices.DllImport("kernel32.dll",SetLastError=true,CharSet=System.Runtime.InteropServices.CharSet.Unicode)] public static extern bool MoveFileEx(string a,string b,int f);' }; return [VdNative.Mv]::MoveFileEx($Path,$null,4) }catch{ return $false }
+}
 function Clear-SecretFile([string]$Path){
  if(-not (Test-Path -LiteralPath $Path)){return}
- $len=(Get-Item -LiteralPath $Path).Length; $fs=[System.IO.File]::Open($Path,[System.IO.FileMode]::Open,[System.IO.FileAccess]::Write,[System.IO.FileShare]::None); try{ $z=New-Object byte[] ([int][Math]::Max($len,1)); $fs.Write($z,0,$z.Length); $fs.Flush() } finally{ $fs.Dispose() }
- Remove-Item -LiteralPath $Path -Force; if(Test-Path -LiteralPath $Path){throw 'the enrolment token file could not be removed'}
+ $last=$null; for($i=0;$i -lt 5;$i++){   # a short-lived holder (scanner, backup agent) gets a few seconds to let go
+  try{ if(-not (Test-Path -LiteralPath $Path)){return}; $len=(Get-Item -LiteralPath $Path).Length; $fs=[System.IO.File]::Open($Path,[System.IO.FileMode]::Open,[System.IO.FileAccess]::Write,[System.IO.FileShare]::None); try{ $z=New-Object byte[] ([int][Math]::Max($len,1)); $fs.Write($z,0,$z.Length); $fs.Flush() } finally{ $fs.Dispose() }; Remove-Item -LiteralPath $Path -Force; if(-not (Test-Path -LiteralPath $Path)){return} }catch{ $last=$_.Exception.Message }
+  Start-Sleep -Seconds 1 }
+ $sched=Register-VdDeleteAtReboot $Path
+ throw ('the enrolment token file could not be removed (deletion at next boot '+$(if($sched){'scheduled'}else{'NOT scheduled'})+'); revoke the token and delete '+$Path+' once the handle is released'+$(if($last){" [$last]"}else{''}))
 }
 function Get-TokenPlain{
  $ss=$EnrollmentTokenSecure; if($null -eq $ss -and $PromptForToken){ $ss=Read-Host -AsSecureString -Prompt 'Enrolment token' }; if($null -eq $ss){return $null}
@@ -128,14 +134,16 @@ $cfgBytes=Get-FileBytesOnce $ConfigSource; if((Get-Sha256HexOfBytes $cfgBytes) -
 $floor=0; $ff=$plan.dataDir.TrimEnd('\')+'\version-floor.txt'; if(Test-Path -LiteralPath $ff){ $l=[string](Get-Content -LiteralPath $ff -TotalCount 1); if($l -match '^\d{1,9}$'){$floor=[int]$l} }
 $installed=0; if(Test-Path -LiteralPath $plan.agentPath){ $installed=Get-VdSourceVersion (Get-FileBytesOnce $plan.agentPath) }
 $vp=Test-VdVersionAllowed (Get-VdSourceVersion $agentBytes) $floor $installed; if($vp){Write-Output "refused: $vp"; exit 1}
+$launcherSrc=Join-Path $PSScriptRoot 'VeloDesk-DeviceLauncher.ps1'; if(-not (Test-Path -LiteralPath $launcherSrc)){Write-Output 'refused: VeloDesk-DeviceLauncher.ps1 must sit next to this installer'; exit 1}; $launcherBytes=Get-FileBytesOnce $launcherSrc; $launcherSha=Get-Sha256HexOfBytes $launcherBytes   # read once, like the agent
 $preTasks=@(); foreach($n in @($TaskName,($TaskName+' Update'))){ if(Get-ScheduledTask -TaskName $n -ErrorAction SilentlyContinue){$preTasks+=$n} }   # tasks of an earlier working install must survive a failed upgrade
-$ps="$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"; $tokenFile=$plan.dataDir.TrimEnd('\')+'\enroll.token'; $bak=$plan.installDir.TrimEnd('\')+'\.install-backup'; $hadAgent=Test-Path -LiteralPath $plan.agentPath; $hadCfg=Test-Path -LiteralPath $plan.configPath
+$ps="$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"; $tokenFile=$plan.dataDir.TrimEnd('\')+'\enroll.token'; $bak=$plan.installDir.TrimEnd('\')+'\.install-backup'; $hadAgent=Test-Path -LiteralPath $plan.agentPath; $hadLauncher=Test-Path -LiteralPath $plan.launcherPath; $hadCfg=Test-Path -LiteralPath $plan.configPath
 try{
  Set-VdLockedAcl $plan.installDir; Set-VdLockedAcl $plan.dataDir          # ACL first, files after: there is never a window where the files are writable by others
  New-Item -ItemType Directory -Force -Path $bak | Out-Null   # rollback copy of what is installed now (inside the locked directory)
- if($hadAgent){ Copy-Item -LiteralPath $plan.agentPath -Destination ($bak+'\agent.ps1') -Force }; if($hadCfg){ Copy-Item -LiteralPath $plan.configPath -Destination ($bak+'\agent.json') -Force }
+ if($hadAgent){ Copy-Item -LiteralPath $plan.agentPath -Destination ($bak+'\agent.ps1') -Force }; if($hadLauncher){ Copy-Item -LiteralPath $plan.launcherPath -Destination ($bak+'\launcher.ps1') -Force }; if($hadCfg){ Copy-Item -LiteralPath $plan.configPath -Destination ($bak+'\agent.json') -Force }
  [System.IO.File]::WriteAllBytes($plan.agentPath,$agentBytes); if((Get-Sha256HexOfBytes ([System.IO.File]::ReadAllBytes($plan.agentPath))) -cne $ExpectedSha256){throw 'written agent hash differs'}
- [System.IO.File]::WriteAllBytes($plan.configPath,$cfgBytes); if((Get-Sha256HexOfBytes ([System.IO.File]::ReadAllBytes($plan.configPath))) -cne $ExpectedConfigSha256){throw 'written config hash differs'}
+ [System.IO.File]::WriteAllBytes($plan.launcherPath,$launcherBytes); if((Get-Sha256HexOfBytes ([System.IO.File]::ReadAllBytes($plan.launcherPath))) -cne $launcherSha){throw 'written launcher hash differs'}
+[System.IO.File]::WriteAllBytes($plan.configPath,$cfgBytes); if((Get-Sha256HexOfBytes ([System.IO.File]::ReadAllBytes($plan.configPath))) -cne $ExpectedConfigSha256){throw 'written config hash differs'}
  Assert-VdTreeAcl $plan.installDir; Assert-VdTreeAcl $plan.dataDir
  & $ps -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File $plan.agentPath -Mode self-test -ConfigPath $plan.configPath | Out-Null; if($LASTEXITCODE -ne 0){throw 'agent self-test failed (config or pinned keys invalid)'}
  $plain=Get-TokenPlain
@@ -160,6 +168,7 @@ try{
  try{ Clear-SecretFile $tokenFile }catch{ $msg+=' | WARNING: the enrolment token file may still exist: '+$tokenFile }
  try{   # roll back to what was installed before (or remove what this run created)
   if($hadAgent -and (Test-Path -LiteralPath ($bak+'\agent.ps1'))){ Copy-Item -LiteralPath ($bak+'\agent.ps1') -Destination $plan.agentPath -Force } elseif(-not $hadAgent){ Remove-Item -LiteralPath $plan.agentPath -Force -ErrorAction SilentlyContinue }
+  if($hadLauncher -and (Test-Path -LiteralPath ($bak+'\launcher.ps1'))){ Copy-Item -LiteralPath ($bak+'\launcher.ps1') -Destination $plan.launcherPath -Force } elseif(-not $hadLauncher){ Remove-Item -LiteralPath $plan.launcherPath -Force -ErrorAction SilentlyContinue }
   if($hadCfg -and (Test-Path -LiteralPath ($bak+'\agent.json'))){ Copy-Item -LiteralPath ($bak+'\agent.json') -Destination $plan.configPath -Force } elseif(-not $hadCfg){ Remove-Item -LiteralPath $plan.configPath -Force -ErrorAction SilentlyContinue }
   Remove-Item -LiteralPath $bak -Recurse -Force -ErrorAction SilentlyContinue
  }catch{ $msg+=' | WARNING: rollback incomplete' }
