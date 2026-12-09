@@ -49,7 +49,8 @@ function Run-AsSystem([string]$CmdLine,[int]$TimeoutSec=90){
 }
 function Run-Task([string]$Name,[int]$TimeoutSec=120){ Start-ScheduledTask -TaskName $Name; Start-Sleep 3; $w=0; while((Get-ScheduledTask -TaskName $Name).State -eq 'Running' -and $w -lt $TimeoutSec){ Start-Sleep 1; $w++ }; return (Get-ScheduledTaskInfo -TaskName $Name).LastTaskResult }
 function Log-Lines{ if(Test-Path $Log){ @(Get-Content -LiteralPath $Log -Encoding UTF8) } else { @() } }
-function Write-Cfg([string]$Path,[string]$DeviceId){ $c=Get-Content -Raw -LiteralPath $in.configPath | ConvertFrom-Json; if($DeviceId){$c.deviceId=$DeviceId}; [IO.File]::WriteAllText($Path,($c | ConvertTo-Json -Depth 6),(New-Object Text.UTF8Encoding($false))); return (Sha $Path) }
+function Write-Cfg([string]$Path,[string]$DeviceId){ $c=Get-Content -Raw -LiteralPath $in.configPath | ConvertFrom-Json; if($DeviceId){ $c.deviceId=$DeviceId } else { [void]$c.PSObject.Properties.Remove('deviceId') };   # R-19: a placeholder id pinned in the config is (correctly) refused after enrolment
+  [IO.File]::WriteAllText($Path,($c | ConvertTo-Json -Depth 6),(New-Object Text.UTF8Encoding($false))); return (Sha $Path) }
 function Release-Bytes([int]$Ver,[string]$Mutation='none'){
  $t=[Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($Agent)); $n=[regex]::Replace($t,'(?m)^\$AgentVersion=\d+','$$AgentVersion='+$Ver); if($n -eq $t -and $Ver -ne 1){ throw 'version line not found' }
  switch($Mutation){ 'selftest-fail'{ $m=$n.Replace('exit $(if($rc.ok){0}else{1})','exit 7'); if($m -eq $n){throw 'selftest mutation not applied'}; $n=$m }

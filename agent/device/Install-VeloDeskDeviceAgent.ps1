@@ -101,7 +101,7 @@ function Set-VdLockedAcl([string]$Dir){
  Assert-VdTreeAcl $Dir
 }
 function Register-VdDeleteAtReboot([string]$Path){   # R-13 fallback for a file that stays locked: the OS removes it at the next boot (needs administrator rights). Not a secure erase.
- try{ if(-not ('VdNative.Mv' -as [type])){ Add-Type -Namespace VdNative -Name Mv -MemberDefinition '[System.Runtime.InteropServices.DllImport("kernel32.dll",SetLastError=true,CharSet=System.Runtime.InteropServices.CharSet.Unicode)] public static extern bool MoveFileEx(string a,string b,int f);' }; return [VdNative.Mv]::MoveFileEx($Path,$null,4) }catch{ return $false }
+ try{ if(-not ('VdNative.Mv' -as [type])){ Add-Type -Namespace VdNative -Name Mv -MemberDefinition '[System.Runtime.InteropServices.DllImport("kernel32.dll",SetLastError=true,CharSet=System.Runtime.InteropServices.CharSet.Unicode)] public static extern bool MoveFileEx(string a,System.IntPtr b,int f);' }; return [VdNative.Mv]::MoveFileEx($Path,[System.IntPtr]::Zero,4) }catch{ return $false }
 }
 function Clear-SecretFile([string]$Path){
  if(-not (Test-Path -LiteralPath $Path)){return}

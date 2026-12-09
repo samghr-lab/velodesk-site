@@ -81,11 +81,11 @@ function Install-WithToken([string]$cfg,[string]$cfgSha,[string]$tok){
  return @{out=([string]$o).Replace($tok,'<token>');code=$c}
 }
 # holds the token file open WITHOUT Delete sharing (readable by the enrol task, not removable/overwritable) from its appearance; releases $Sec seconds after the platform saw the enrolment
-function Start-Holder([string]$f,[int]$Sec,[int]$Control,[string]$Secret){ Start-Job -ScriptBlock { param($f,$Sec,$Control,$Secret)
+function Start-Holder([string]$f,[int]$Sec){ Start-Job -ScriptBlock { param($f,$Sec)
   $end=(Get-Date).AddSeconds(240); $fs=$null; while((Get-Date) -lt $end -and -not $fs){ if(Test-Path -LiteralPath $f){ try{ $fs=[IO.File]::Open($f,'Open','Read','ReadWrite') }catch{} }; if(-not $fs){ Start-Sleep -Milliseconds 40 } }
-  if(-not $fs){ return 'NEVER' }; 'HELD'
-  while((Get-Date) -lt $end){ try{ $s=Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$Control/control/state" -Headers @{'x-test-control'=$Secret} -ContentType 'application/json' -Body '{}' -TimeoutSec 5; if(@($s.enrolled).Count -ge 1){ break } }catch{}; Start-Sleep -Milliseconds 200 }
-  'ENROLLED_SEEN'; Start-Sleep -Seconds $Sec; $fs.Close(); 'RELEASED' } -ArgumentList $f,$Sec,$Control,$Secret }
+  if(-not $fs){ return 'NEVER' }; 'HELD'; $idf=Join-Path (Split-Path -Parent $f) 'device-id.txt'
+  while((Get-Date) -lt $end -and -not (Test-Path -LiteralPath $idf)){ Start-Sleep -Milliseconds 100 }
+  if(Test-Path -LiteralPath $idf){ 'ENROLLED_SEEN' } else { 'ENROLLED_NEVER_SEEN' }; Start-Sleep -Seconds $Sec; $fs.Close(); 'RELEASED' } -ArgumentList $f,$Sec }
 function Pfro{ try{ (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -Name PendingFileRenameOperations -ErrorAction Stop).PendingFileRenameOperations }catch{ $null } }
 function Newlog([int]$n0){ @(Log-Lines | Select-Object -Skip $n0) -join ' | ' }
 function Task-Run([string]$n='VeloDesk Device Agent',[int]$sec=120){ return (Run-Task $n $sec) }
@@ -116,7 +116,7 @@ $script:AuditSaved=(auditpol /get /subcategory:"Process Creation" /r 2>&1 | Out-
 # ================= R-13: the token file cannot be wiped (held WITHOUT delete sharing; the enrol task can still read it) =================
 Fresh; $cfgNo="$Work\agent-noid.json"; $cfgNoSha=Cfg-NoId $cfgNo
 Step 'H-R13a' 'wipe fails for 100 s: install must not report success; token used already; delete-at-reboot registered; reuse refused; residue handled' {
- $tok=(Ctl '/control/token').token; $tokFile="$DataDir\enroll.token"; $pf0=Pfro; $job=Start-Holder $tokFile 100 $script:Info.control $script:Info.secret
+ $tok=(Ctl '/control/token').token; $tokFile="$DataDir\enroll.token"; $pf0=Pfro; $job=Start-Holder $tokFile 100
  $r=Install-WithToken $cfgNo $cfgNoSha $tok; Start-Sleep 1; $held=@(Receive-Job $job -ErrorAction SilentlyContinue) -join ','; $left=Test-Path -LiteralPath $tokFile; $pf=Pfro; $schedOk=($pf -and (($pf -join ';') -match 'enroll\.token'))
  # reuse of the very same token from a second, fresh config dir (the platform must refuse; the unused/used distinction is the actual protection)
  $s2=Join-Path $Work 's2'; New-Item -ItemType Directory -Force -Path $s2 | Out-Null; [void](Cfg-NoId "$s2\agent.json"); [IO.File]::WriteAllText("$s2\enroll.token",$tok,[Text.Encoding]::ASCII); [void](Ctl '/control/reset-log'); $enr0=@((State).enrolled).Count
@@ -128,14 +128,14 @@ Step 'H-R13a' 'wipe fails for 100 s: install must not report success; token used
  DeleteKey 'VeloDesk-TEST-REUSE'
  if($held -notmatch 'HELD'){ return (Blocked "holder never grabbed the file: $held; $($r.out)") }
  $notOk=($r.code -ne 0) -and ($r.out -notmatch '(?m)^installed\s*$')
- if($notOk -and $left -and $schedOk -and $reuseRefused -and $residueGone){ Pass "install failed loudly (exit $($r.code)) while the file stayed locked; delete-at-reboot REGISTERED in PendingFileRenameOperations (restored afterwards); the used token was refused on reuse; after release the residue was removed by hand. NTFS: no secure erase claimed" } else { Fail "installFailedLoudly=$notOk fileLeft=$left rebootDeleteRegistered=$schedOk reuseRefused=$reuseRefused residueRemovedAfterRelease=$residueGone :: $($r.out)" } }
+ if($notOk -and $left -and $schedOk -and $reuseRefused -and $residueGone){ Pass "install failed loudly (exit $($r.code)) while the file stayed locked; delete-at-reboot REGISTERED in PendingFileRenameOperations (restored afterwards); the used token was refused on reuse; after release the residue was removed by hand. NTFS: no secure erase claimed" } else { Fail "reuse: code=$($rr.code) out=$($rr.out) enrolled $enr0->$(@($st.enrolled).Count); holder=$held $held2; installFailedLoudly=$notOk fileLeft=$left rebootDeleteRegistered=$schedOk reuseRefused=$reuseRefused residueRemovedAfterRelease=$residueGone :: $($r.out)" } }
 Fresh
 Step 'H-R13b' 'wipe fails for ~3 s only (short holder): the retries succeed, install reports installed, no remnant' {
- $tok=(Ctl '/control/token').token; $tokFile="$DataDir\enroll.token"; $job=Start-Holder $tokFile 3 $script:Info.control $script:Info.secret
+ $tok=(Ctl '/control/token').token; $tokFile="$DataDir\enroll.token"; $job=Start-Holder $tokFile 3
  $r=Install-WithToken $cfgNo $cfgNoSha $tok; Start-Sleep 1; $held=@(Receive-Job $job -Wait -ErrorAction SilentlyContinue) -join ','; Remove-Job $job -Force -ErrorAction SilentlyContinue; $left=Test-Path -LiteralPath $tokFile
  Save-Text 'h-r13b.txt' "holder=$held`ninstaller(code $($r.code))=$($r.out)`ntokenFileAfter=$left" | Out-Null
  if($held -notmatch 'HELD'){ return (Blocked "holder never grabbed the file: $held") }
- if($r.out -match '(?m)^installed\s*$' -and -not $left){ Pass "installed after the holder let go; no remnant ($held)" } else { Fail "code=$($r.code) tokenFileAfter=$left :: $($r.out)" } }
+ if($r.out -match '(?m)^installed\s*$' -and -not $left){ Pass "installed after the holder let go; no remnant ($held)" } else { Fail "holder=$held; code=$($r.code) tokenFileAfter=$left :: $($r.out)" } }
 Fresh
 Step 'H-R13c' 'an UNUSED token that was left behind can be revoked; the revoked token enrols nothing' {
  $tok=(Ctl '/control/token').token; $rv=Ctl '/control/revoke-token' @{token=$tok}; $s3=Join-Path $Work 's3'; New-Item -ItemType Directory -Force -Path $s3 | Out-Null; [void](Cfg-NoId "$s3\agent.json"); [IO.File]::WriteAllText("$s3\enroll.token",$tok,[Text.Encoding]::ASCII)
@@ -196,9 +196,11 @@ Step 'H-R12d' 'agent file damaged on disk (unparsable) while .prev exists: resto
 Step 'H-R12e' 'damaged agent AND no .prev: fails closed (no loop, no claim), reinstall by the installer recovers' {
  Remove-Item "$AgentInst.prev" -Force -ErrorAction SilentlyContinue; [IO.File]::WriteAllText($AgentInst,"}}} not powershell ((`r`n",(New-Object Text.UTF8Encoding($false))); [void](Ctl '/control/reset-log'); $n0=(Log-Lines).Count; $rc=Task-Run; $l=Newlog $n0; $claims=[int](State).counts.'/api/device/claim'
  $failClosed=($l -match 'no_previous') -and $claims -eq 0 -and $rc -ne 0
- Copy-Item $CfgInst "$Work\re.json" -Force; $ri=Inst (InstallArgs "$Work\re.json" (Sha "$Work\re.json")); $recovered=($ri.out -match '(?m)^installed\s*$') -and ((ScriptSha) -eq $in.agentSha256); [void](Ctl '/control/reset-log'); [void](Task-Run); Start-Sleep 3; $claim2=@((State).log | Where-Object { $_.route -eq '/api/device/claim' -and $_.status -eq 200 }).Count -ge 1
- Save-Text 'h-r12e.txt' "taskResult=$rc launcher=$l claims=$claims`nreinstall=$($ri.out)`nrecovered=$recovered claimAfter=$claim2" | Out-Null
- if($failClosed -and $recovered -and $claim2){ Pass "no previous version: Launcher logged no_previous, task failed (rc=$rc), nothing reached the platform; a re-run of the installer (no token needed, device-id.txt kept) restored service" } else { Fail "failClosed=$failClosed rc=$rc l=$l claims=$claims recovered=$recovered claimAfter=$claim2 :: $($ri.out)" } }
+ $floorNow=[int](Floor); $recBytes=Release-Bytes2 ($floorNow+1) 'none'; $rec="$Work\recovery-agent.ps1"; [IO.File]::WriteAllBytes($rec,$recBytes); $recSha=Sha $rec; Copy-Item $CfgInst "$Work\re.json" -Force
+ $old=Inst (InstallArgs "$Work\re.json" (Sha "$Work\re.json")); $refusedOld=($old.out -match 'below_version_floor')   # the shipped v1 package is REFUSED: the downgrade floor also protects the reinstall path
+ $ri=Inst @('-Action','install','-AgentSource',$rec,'-ExpectedSha256',$recSha,'-ConfigSource',"$Work\re.json",'-ExpectedConfigSha256',(Sha "$Work\re.json")); $recovered=($ri.out -match '(?m)^installed\s*$') -and ((ScriptSha) -eq $recSha); [void](Ctl '/control/reset-log'); [void](Task-Run); Start-Sleep 3; $claim2=@((State).log | Where-Object { $_.route -eq '/api/device/claim' -and $_.status -eq 200 }).Count -ge 1
+ Save-Text 'h-r12e.txt' "taskResult=$rc launcher=$l claims=$claims`nreinstall of the OLD package refused=$refusedOld ($($old.out))`nreinstall=$($ri.out)`nrecovered=$recovered claimAfter=$claim2" | Out-Null
+ if($failClosed -and $recovered -and $claim2 -and $refusedOld){ Pass "no previous version: Launcher logged no_previous, task failed (rc=$rc), nothing reached the platform; a re-run of the installer with a package at or above the downgrade floor ($($floorNow+1)) restored service (no token needed, device-id.txt kept); the old v1 package was refused=$refusedOld" } else { Fail "failClosed=$failClosed rc=$rc l=$l claims=$claims recovered=$recovered claimAfter=$claim2 :: $($ri.out)" } }
 
 # ================= W6-5 stronger: swap while SYSTEM run-once tasks (healthy agent) keep starting =================
 Step 'W6-5b' 'update swap interleaved with HEALTHY SYSTEM run-once runs: file always parseable, healthy runs on both sides, no rollback' {
@@ -266,11 +268,14 @@ Step 'W8-1' 'machine policy AllSigned (GPO-style registry policy, scope MachineP
  [void](Ctl '/control/reset-log'); [void](Task-Run); Start-Sleep 3; $back=@((State).log | Where-Object { $_.route -eq '/api/device/claim' -and $_.status -eq 200 }).Count -ge 1
  Save-Text 'w8-1.txt' "$pol`nunderAllSigned: taskResult=$rc claimsReachedPlatform=$claims log=[$l]`nafterRemovingPolicy claim200=$back" | Out-Null
  if($claims -eq 0 -and $back){ Pass "under AllSigned the unsigned scripts were blocked (task result $rc, 0 platform requests, no rollback/crash-loop log: [$l]); service resumed after the policy was removed. LIMITATION: with AllSigned the product needs Authenticode-signed scripts (owner action); until then it fails closed" } else { Fail "claims=$claims back=$back rc=$rc log=[$l]" } }
-Step 'W8-2' 'Constrained Language Mode emulated with __PSLockdownPolicy=4 (NOT a WDAC test): agent self-test fails closed' {
- $env:__PSLockdownPolicy='4'; try{ $lm=(& $PS51 -NoProfile -Command '$ExecutionContext.SessionState.LanguageMode' 2>&1 | Out-String).Trim(); $r=Run-Agent $AgentInst 'self-test' $CfgInst $null 60; $r2=Run-Agent $AgentInst 'run-once' $CfgInst $null 60 } finally{ $env:__PSLockdownPolicy=$null }
- Save-Text 'w8-2.txt' "languageMode=$lm`nself-test code=$($r.code) out=$($r.out)`nrun-once code=$($r2.code) out=$($r2.out)" | Out-Null
- if($lm -ne 'ConstrainedLanguage'){ return (Blocked "the emulation did not produce ConstrainedLanguage (got '$lm'): result not meaningful") }
- if($r2.code -ne 0 -and $r2.out -notmatch 'update: installed|run end'){ Pass "in ConstrainedLanguage the agent did not complete a run (self-test code $($r.code), run-once code $($r2.code)): fails closed. EMULATION ONLY, not WDAC" } else { Fail "run-once completed under CLM: code=$($r2.code) out=$($r2.out)" } }
+Step 'W8-2' 'Constrained Language Mode (in-process emulation: the session is switched to ConstrainedLanguage before the script runs; NOT WDAC): agent fails closed' {
+ $clm="`$ExecutionContext.SessionState.LanguageMode='ConstrainedLanguage'; "
+ $lm=(& $PS51 -NoProfile -Command ($clm+'$ExecutionContext.SessionState.LanguageMode') 2>&1 | Out-String).Trim()
+ $r=Run-Proc $PS51 @('-NoProfile','-NonInteractive','-ExecutionPolicy','RemoteSigned','-Command',($clm+"& '$AgentInst' -Mode self-test -ConfigPath '$CfgInst'")) 60
+ [void](Ctl '/control/reset-log'); $r2=Run-Proc $PS51 @('-NoProfile','-NonInteractive','-ExecutionPolicy','RemoteSigned','-Command',($clm+"& '$AgentInst' -Mode run-once -ConfigPath '$CfgInst'")) 60; $claims=[int](State).counts.'/api/device/claim'
+ Save-Text 'w8-2.txt' "languageMode=$lm`nself-test code=$($r.code) out=$($r.out)`nrun-once code=$($r2.code) out=$($r2.out) claimsReachedPlatform=$claims" | Out-Null
+ if($lm -ne 'ConstrainedLanguage'){ return (Blocked "the emulation did not produce ConstrainedLanguage (got '$lm')") }
+ if($r2.code -ne 0 -and $claims -eq 0){ Pass "in ConstrainedLanguage the agent did not run (self-test code $($r.code), run-once code $($r2.code), 0 platform requests): fails closed. IN-PROCESS EMULATION, not a WDAC policy: [$($r2.out.Substring(0,[Math]::Min(160,$r2.out.Length)))]" } else { Fail "run-once under CLM: code=$($r2.code) claims=$claims out=$($r2.out)" } }
 
 # ================= W7-4: non-admin run (standard local user with its OWN enrolled device key) =================
 Fresh
@@ -280,7 +285,7 @@ Step 'W7-4' 'dns order delivered to a device whose agent runs as a standard user
  try{
   New-Item -ItemType Directory -Force -Path $StdWork | Out-Null; Copy-Item $Agent "$StdWork\agent.ps1" -Force; [void](Cfg-NoId "$StdWork\agent.json"); & icacls $StdWork /grant "${StdUser}:(OI)(CI)M" | Out-Null
   $tok=(Ctl '/control/token').token; [IO.File]::WriteAllText("$StdWork\enroll.token",$tok,[Text.Encoding]::ASCII); & icacls "$StdWork\enroll.token" /grant "${StdUser}:M" | Out-Null
-  function Run-AsStd([string]$ArgStr,[int]$Sec=120){ $tn='VDTestStd'; Unregister-ScheduledTask -TaskName $tn -Confirm:$false -ErrorAction SilentlyContinue; $a=New-ScheduledTaskAction -Execute $PS51 -Argument $ArgStr; Register-ScheduledTask -TaskName $tn -Action $a -User ".\$StdUser" -Password $pw -RunLevel Limited -Force | Out-Null; Start-ScheduledTask -TaskName $tn; Start-Sleep 3; $w=0; while((Get-ScheduledTask -TaskName $tn).State -eq 'Running' -and $w -lt $Sec){ Start-Sleep 1; $w++ }; $rc=(Get-ScheduledTaskInfo -TaskName $tn).LastTaskResult; Unregister-ScheduledTask -TaskName $tn -Confirm:$false -ErrorAction SilentlyContinue; return $rc }
+  function Run-AsStd([string]$ArgStr,[int]$Sec=120){ $tn='VDTestStd'; Unregister-ScheduledTask -TaskName $tn -Confirm:$false -ErrorAction SilentlyContinue; $a=New-ScheduledTaskAction -Execute $PS51 -Argument $ArgStr; Register-ScheduledTask -TaskName $tn -Action $a -User "$env:COMPUTERNAME\$StdUser" -Password $pw -RunLevel Limited -Force | Out-Null; Start-ScheduledTask -TaskName $tn; Start-Sleep 3; $w=0; while((Get-ScheduledTask -TaskName $tn).State -eq 'Running' -and $w -lt $Sec){ Start-Sleep 1; $w++ }; $rc=(Get-ScheduledTaskInfo -TaskName $tn).LastTaskResult; Unregister-ScheduledTask -TaskName $tn -Confirm:$false -ErrorAction SilentlyContinue; return $rc }
   $base="-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File `"$StdWork\agent.ps1`" -ConfigPath `"$StdWork\agent.json`" -KeyName $KeyStd"
   $rcE=Run-AsStd "$base -Mode enroll"; $st=State; $logStd=if(Test-Path "$StdWork\agent.log"){ (Get-Content "$StdWork\agent.log" -Tail 6) -join ' | ' } else { 'no agent.log' }
   if(@($st.enrolled).Count -lt 1){ return (Blocked "the standard user could not enrol (task result $rcE; log: $logStd): W7-4 needs an enrolled key under that account") }
