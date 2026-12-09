@@ -39,22 +39,25 @@ Step 'D-1' 'healthy DNS: both measurements see 3/3; the new verdict is inconclus
  Save-Text 'd-1.txt' "new before: $(Sum $b)`nold=$o`nverdict=$($v | ConvertTo-Json -Compress)" | Out-Null
  if($b.ok -eq 3 -and $o -eq 3 -and $v.status -eq 'inconclusive' -and $v.reason -eq 'no_fault_observed'){ Pass "new 3/3, old 3/3, verdict=$($v.status)/$($v.reason)" } else { Fail "new=$(Sum $b) old=$o verdict=$($v | ConvertTo-Json -Compress)" } }
 
-# ---- the stale NEGATIVE cache fault (server answers NXDOMAIN with a 600 s SOA, then becomes healthy again) ----
-Mode 'nx'; [void](Flush); $script:NxProbe=Probe-Here; $script:NxOld=Old-Count; $script:NxStats=Stats
-Mode 'pass'; $script:S0=Probe-Here; Start-Sleep 12; $script:S1=Probe-Fresh; $script:StaleOld=Old-Count; $script:CacheBefore=Neg-Entries; $script:StatsStale=Stats
-Step 'D-2' 'ISOLATED: getaddrinfo SEES the fault before the repair (stale negative cache, server already healthy) while the old Resolve-DnsName path does not' {
- Save-Text 'd-2.txt' "during server NXDOMAIN: new=$(Sum $script:NxProbe) old=$script:NxOld`nserver healthy again, NO flush: new(now)=$(Sum $script:S0) new(+12 s, fresh process)=$(Sum $script:S1) old=$script:StaleOld`ndns client cache: $script:CacheBefore`nfake dns stats after nx: $($script:NxStats | ConvertTo-Json -Compress); after stale phase: $($script:StatsStale | ConvertTo-Json -Compress)" | Out-Null
- if($script:NxProbe.ok -eq 0 -and (@($script:NxProbe.names | Where-Object result -ne 'nxdomain').Count -eq 0) -and $script:S0.ok -lt 2 -and $script:S1.ok -lt 2 -and $script:StaleOld -ge 2){ Pass "new: 0/3 nxdomain during the fault, STILL $($script:S0.ok)/3 and $($script:S1.ok)/3 (12 s later, fresh process) with a healthy server and no flush; old: $script:StaleOld/3 (blind). Cache: $script:CacheBefore" }
- elseif($script:S0.ok -ge 2){ Blocked "the Windows client did not keep the negative answer on this host (new=$(Sum $script:S0)): the stale fault could not be created" } else { Fail "nx new=$(Sum $script:NxProbe) stale new=$(Sum $script:S0)/$(Sum $script:S1) old=$script:StaleOld" } }
-Step 'D-3' 'repair proven by repeated, independent evidence: flush -> 3 fresh-process probes recover, the server was re-queried, negative entries gone, verdict success' {
- $fl=Flush; $st0=Stats; $after=@(); foreach($i in 1..3){ Start-Sleep 2; $after+=,(Probe-Fresh) }; $st1=Stats; $cache=Neg-Entries; $v=Get-VdDnsAppVerdict $script:S1 $after; $o=Old-Count
- Save-Text 'd-3.txt' "flush: $fl`nbefore(stale)=$(Sum $script:S1)`nafter runs: $(($after | ForEach-Object { Sum $_ }) -join ' || ')`nverdict=$($v | ConvertTo-Json -Compress) old=$o`nfake dns forwarded before=$($st0.forwarded) after=$($st1.forwarded)`ncache after: $cache" | Out-Null
+# ---- the stale NEGATIVE cache fault: the server answered NXDOMAIN (600 s SOA), is healthy again, the client still holds the negative entry. Finding of the first run: on this host the entry lives only a few seconds, so every
+# ---- measurement inside the window is taken IMMEDIATELY after the server heals, and the natural expiry is measured separately (D-3b).
+function Make-Stale{ Mode 'nx'; Clear-DnsClientCache; $nx=Probe-Here; $nxOld=Old-Count; Mode 'pass'; return @{nx=$nx;nxOld=$nxOld} }
+Step 'D-2' 'ISOLATED: getaddrinfo SEES the fault before the repair (stale negative entry, server already healthy) while the old Resolve-DnsName path does not' {
+ $s0=Make-Stale; $stale=Probe-Here; $old=Old-Count; $cache=Neg-Entries
+ Save-Text 'd-2.txt' "server NXDOMAIN: new=$(Sum $s0.nx) old=$($s0.nxOld)`nserver healthy again, no flush, probed immediately: new=$(Sum $stale) old=$old`ndns client cache: $cache" | Out-Null
+ if($s0.nx.ok -eq 0 -and $stale.ok -lt 2 -and $old -ge 2){ Pass "new: 0/3 during the fault and still $($stale.ok)/3 right after the server healed ($(Sum $stale)); old: $old/3 (it queries the server and misses the stale entry). Client cache: $cache" }
+ elseif($stale.ok -ge 2){ Blocked "no stale negative entry was observable on this host (new=$(Sum $stale)): the fault could not be created" } else { Fail "nx new=$(Sum $s0.nx) stale new=$(Sum $stale) old=$old" } }
+Step 'D-3' 'repair proven by repeated, independent evidence: flush -> 3 fresh-process probes recover, the server was re-queried, verdict success' {
+ $null=Make-Stale; $before=Probe-Here; $oBefore=Old-Count; $fl=Flush; $st0=Stats; $after=@(); foreach($i in 1..3){ Start-Sleep 2; $after+=,(Probe-Fresh) }; $st1=Stats; $v=Get-VdDnsAppVerdict $before $after; $o=Old-Count
+ Save-Text 'd-3.txt' "flush: $fl`nbefore(stale)=$(Sum $before) old=$oBefore`nafter runs (fresh processes): $(($after | ForEach-Object { Sum $_ }) -join ' || ')`nverdict=$($v | ConvertTo-Json -Compress) oldAfter=$o`nfake dns forwarded before=$($st0.forwarded) after=$($st1.forwarded)" | Out-Null
  $allOk=@($after | Where-Object { $_.ok -ge 2 }).Count -eq 3
- if($v.status -eq 'success' -and $allOk -and ([int]$st1.forwarded -gt [int]$st0.forwarded)){ Pass "before $($script:S1.ok)/3 -> after $(($after | ForEach-Object ok) -join ',')/3 in 3 fresh processes; the fake DNS server received $([int]$st1.forwarded-[int]$st0.forwarded) NEW queries after the flush (independent proof of a re-query); verdict success; old measurement stayed $o/3 (it never saw the fault)" } else { Fail "verdict=$($v | ConvertTo-Json -Compress) allOk=$allOk forwarded $($st0.forwarded)->$($st1.forwarded) after=$(($after | ForEach-Object { Sum $_ }) -join ' || ')" } }
-Step 'D-3b' 'control: WITHOUT the flush there is no recovery (time alone does not heal it within the test window)' {
- Mode 'nx'; Clear-DnsClientCache; $null=Probe-Here; Mode 'pass'; $c0=Probe-Here; Start-Sleep 15; $c1=Probe-Fresh; $o=Old-Count; [void](Flush); $c2=Probe-Fresh
- Save-Text 'd-3b.txt' "no flush: now=$(Sum $c0) +15 s=$(Sum $c1) old=$o`nafter flush=$(Sum $c2)" | Out-Null
- if($c0.ok -lt 2 -and $c1.ok -lt 2 -and $c2.ok -ge 2){ Pass "no flush: $($c0.ok)/3 and $($c1.ok)/3 after 15 s; flush: $($c2.ok)/3 - the flush is the cause of the recovery; old=$o/3 throughout" } else { Fail "no flush $(Sum $c0) / $(Sum $c1); after flush $(Sum $c2)" } }
+ if($before.ok -ge 2){ return (Blocked "the stale entry was not observable before the flush ($(Sum $before)); nothing to repair") }
+ if($v.status -eq 'success' -and $allOk -and ([int]$st1.forwarded -gt [int]$st0.forwarded)){ Pass "before $($before.ok)/3 -> after $(($after | ForEach-Object ok) -join ',')/3 in 3 fresh processes; the fake DNS server received $([int]$st1.forwarded-[int]$st0.forwarded) NEW queries after the flush; verdict success; old measurement $oBefore/3 before (blind) and $o/3 after" } else { Fail "verdict=$($v | ConvertTo-Json -Compress) allOk=$allOk forwarded $($st0.forwarded)->$($st1.forwarded) after=$(($after | ForEach-Object { Sum $_ }) -join ' || ')" } }
+Step 'D-3b' 'control in the same window: WITHOUT flush the first probe after the server heals still fails; WITH flush it succeeds at once; natural expiry time recorded' {
+ $null=Make-Stale; $a0=Probe-Here 3000; $t=[Diagnostics.Stopwatch]::StartNew(); $exp=$null; while($t.Elapsed.TotalSeconds -lt 60){ $p=Probe-Here 3000; if($p.ok -ge 2){ $exp=[math]::Round($t.Elapsed.TotalSeconds,1); break }; Start-Sleep -Milliseconds 500 }
+ $null=Make-Stale; [void](Flush); $b0=Probe-Fresh
+ Save-Text 'd-3b.txt' "no flush, immediately: $(Sum $a0); natural expiry after ~$exp s`nwith flush, fresh process: $(Sum $b0)" | Out-Null
+ if($a0.ok -lt 2 -and $b0.ok -ge 2){ Pass "no flush: $($a0.ok)/3 immediately (entry expires on its own after ~$exp s on this host); flush: $($b0.ok)/3 at once. The flush matters only inside that window" } else { Fail "noFlush=$(Sum $a0) withFlush=$(Sum $b0) expiry=$exp" } }
 
 Step 'D-4' 'NXDOMAIN that a flush cannot fix: before 0/3 nxdomain, after flush still 0/3 in every repeat -> failed, never success' {
  Mode 'nx'; [void](Flush); $b=Probe-Here; [void](Flush); $a=@(1..3 | ForEach-Object { Start-Sleep 2; Probe-Fresh }); $v=Get-VdDnsAppVerdict $b $a; $o=Old-Count
