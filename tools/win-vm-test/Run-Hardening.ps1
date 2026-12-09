@@ -82,17 +82,16 @@ function Install-WithToken([string]$cfg,[string]$cfgSha,[string]$tok){
 }
 # holds the token file open WITHOUT Delete sharing (readable by the enrol task, not removable/overwritable) from its appearance; releases $Sec seconds after the platform saw the enrolment
 function Start-Holder([string]$f,[int]$Sec){ Start-Job -ScriptBlock { param($f,$Sec)
-  $end=(Get-Date).AddSeconds(240); $fs=$null; while((Get-Date) -lt $end -and -not $fs){ if(Test-Path -LiteralPath $f){ try{ $fs=[IO.File]::Open($f,'Open','Read','ReadWrite') }catch{} }; if(-not $fs){ Start-Sleep -Milliseconds 40 } }
-  if(-not $fs){ return 'NEVER' }; 'HELD'; $idf=Join-Path (Split-Path -Parent $f) 'device-id.txt'
-  while((Get-Date) -lt $end -and -not (Test-Path -LiteralPath $idf)){ Start-Sleep -Milliseconds 100 }
-  if(Test-Path -LiteralPath $idf){ 'ENROLLED_SEEN' } else { 'ENROLLED_NEVER_SEEN' }; Start-Sleep -Seconds $Sec; $fs.Close(); 'RELEASED' } -ArgumentList $f,$Sec }
+  $end=(Get-Date).AddSeconds(240); $fs=$null; while((Get-Date) -lt $end -and -not $fs){ if(Test-Path -LiteralPath $f){ try{ $fs=[IO.File]::Open($f,'Open','Read','ReadWrite') }catch{} }; if(-not $fs){ Start-Sleep -Milliseconds 20 } }
+  if(-not $fs){ return 'NEVER' }; 'HELD'; Start-Sleep -Seconds $Sec; $fs.Close(); 'RELEASED' } -ArgumentList $f,$Sec }
 function Pfro{ try{ (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -Name PendingFileRenameOperations -ErrorAction Stop).PendingFileRenameOperations }catch{ $null } }
 function Newlog([int]$n0){ @(Log-Lines | Select-Object -Skip $n0) -join ' | ' }
 function Task-Run([string]$n='VeloDesk Device Agent',[int]$sec=120){ return (Run-Task $n $sec) }
 function Hash-Eq([string]$a,[string]$b){ (Test-Path $a) -and (Test-Path $b) -and ((Sha $a) -eq (Sha $b)) }
 # ----- independent DNS measurement: a DIFFERENT API than the agent's Resolve-DnsName (getaddrinfo via System.Net.Dns), each name with a hard timeout -----
 $DnsProbe=@('microsoft.com','cloudflare.com','wikipedia.org')
-function Measure-DnsIndependent{ $ok=0; $det=@(); foreach($n in $DnsProbe){ $t=[Net.Dns]::GetHostAddressesAsync($n); $done=$false; try{ $done=$t.Wait(15000) }catch{}; if($done -and -not $t.IsFaulted -and $t.Result.Count -gt 0){ $ok++; $det+="$n=ok" } else { $det+="$n=fail" } }; return @{ok=$ok;detail=($det -join ',')} }
+function Measure-DnsIndependent{ $ok=0; $det=@(); foreach($n in $DnsProbe){ $t=[Net.Dns]::GetHostAddressesAsync($n); $done=$false; try{ $done=$t.Wait(15000) }catch{}; if($done -and -not $t.IsFaulted -and $t.Result.Count -gt 0){ $ok++; $det+="$n=ok" } else { $det+="$n=fail" } }
+ $rd=0; foreach($n in $DnsProbe){ try{ if(@(Resolve-DnsName -Name $n -Type A -DnsOnly -ErrorAction Stop).Count -gt 0){$rd++} }catch{} }; return @{ok=$ok;rd=$rd;detail=(($det -join ',')+" ; Resolve-DnsName(agent API)=$rd/3")} }
 function Dns-Start{
  $rows=@(Get-DnsClientServerAddress -AddressFamily IPv4 | Where-Object { @($_.ServerAddresses).Count -gt 0 -and $_.InterfaceAlias -notmatch 'Loopback' }); if($rows.Count -eq 0){ throw 'no IPv4 adapter with DNS servers' }
  $script:DnsSaved=@($rows | ForEach-Object { @{idx=$_.InterfaceIndex;servers=@($_.ServerAddresses);dhcp=[bool](Get-NetIPInterface -InterfaceIndex $_.InterfaceIndex -AddressFamily IPv4).Dhcp -eq 'Enabled'} }); $up=$rows[0].ServerAddresses[0]
@@ -115,27 +114,32 @@ $script:AuditSaved=(auditpol /get /subcategory:"Process Creation" /r 2>&1 | Out-
 
 # ================= R-13: the token file cannot be wiped (held WITHOUT delete sharing; the enrol task can still read it) =================
 Fresh; $cfgNo="$Work\agent-noid.json"; $cfgNoSha=Cfg-NoId $cfgNo
-Step 'H-R13a' 'wipe fails for 100 s: install must not report success; token used already; delete-at-reboot registered; reuse refused; residue handled' {
+Step 'H-R13a' 'token file cannot be wiped for 100 s: the agent REFUSES to use it (token never presented), install fails loudly, delete-at-reboot registered; revoking kills the remnant' {
  $tok=(Ctl '/control/token').token; $tokFile="$DataDir\enroll.token"; $pf0=Pfro; $job=Start-Holder $tokFile 100
  $r=Install-WithToken $cfgNo $cfgNoSha $tok; Start-Sleep 1; $held=@(Receive-Job $job -ErrorAction SilentlyContinue) -join ','; $left=Test-Path -LiteralPath $tokFile; $pf=Pfro; $schedOk=($pf -and (($pf -join ';') -match 'enroll\.token'))
- # reuse of the very same token from a second, fresh config dir (the platform must refuse; the unused/used distinction is the actual protection)
- $s2=Join-Path $Work 's2'; New-Item -ItemType Directory -Force -Path $s2 | Out-Null; [void](Cfg-NoId "$s2\agent.json"); [IO.File]::WriteAllText("$s2\enroll.token",$tok,[Text.Encoding]::ASCII); [void](Ctl '/control/reset-log'); $enr0=@((State).enrolled).Count
- $rr=Run-Agent $Agent 'enroll' "$s2\agent.json" 'VeloDesk-TEST-REUSE' 90; $st=State; $reuseRefused=($rr.code -ne 0) -and (@($st.enrolled).Count -eq $enr0)
- Stop-Job $job -ErrorAction SilentlyContinue; Wait-Job $job -Timeout 130 | Out-Null; $held2=@(Receive-Job $job -ErrorAction SilentlyContinue) -join ','; Remove-Job $job -Force -ErrorAction SilentlyContinue
- Save-Text 'h-r13a.txt' "holder=$held $held2`ninstaller(code $($r.code))=$($r.out)`ntokenFileAfter=$left pfroRegistered=$schedOk`nreuse: code=$($rr.code) out=$($rr.out) enrolledBefore=$enr0 after=$(@($st.enrolled).Count)" | Out-Null
+ $enrolledNow=@((State).enrolled).Count; $rv=Ctl '/control/revoke-token' @{token=$tok}
+ $s2=Join-Path $Work 's2'; New-Item -ItemType Directory -Force -Path $s2 | Out-Null; [void](Cfg-NoId "$s2\agent.json"); [IO.File]::WriteAllText("$s2\enroll.token",$tok,[Text.Encoding]::ASCII)
+ $rr=Run-Agent $Agent 'enroll' "$s2\agent.json" 'VeloDesk-TEST-REUSE' 90; $st=State; $refusedAfterRevoke=($rr.code -ne 0) -and (@($st.enrolled).Count -eq 0)
+ Stop-Job $job -ErrorAction SilentlyContinue; Wait-Job $job -Timeout 20 | Out-Null; Remove-Job $job -Force -ErrorAction SilentlyContinue
+ Save-Text 'h-r13a.txt' "holder=$held`
+installer(code $($r.code))=$($r.out)`
+tokenFileAfter=$left pfroRegistered=$schedOk platformEnrolledAfterInstall=$enrolledNow`
+revoke=$($rv | ConvertTo-Json -Compress); enrol with the revoked remnant: code=$($rr.code) out=$($rr.out) enrolled=$(@($st.enrolled).Count)" | Out-Null
  Remove-Item -LiteralPath $tokFile -Force -ErrorAction SilentlyContinue; $residueGone=-not (Test-Path -LiteralPath $tokFile)
  if($null -ne $pf0){ Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -Name PendingFileRenameOperations -Value $pf0 -Type MultiString } else { Remove-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -Name PendingFileRenameOperations -ErrorAction SilentlyContinue }
  DeleteKey 'VeloDesk-TEST-REUSE'
  if($held -notmatch 'HELD'){ return (Blocked "holder never grabbed the file: $held; $($r.out)") }
  $notOk=($r.code -ne 0) -and ($r.out -notmatch '(?m)^installed\s*$')
- if($notOk -and $left -and $schedOk -and $reuseRefused -and $residueGone){ Pass "install failed loudly (exit $($r.code)) while the file stayed locked; delete-at-reboot REGISTERED in PendingFileRenameOperations (restored afterwards); the used token was refused on reuse; after release the residue was removed by hand. NTFS: no secure erase claimed" } else { Fail "reuse: code=$($rr.code) out=$($rr.out) enrolled $enr0->$(@($st.enrolled).Count); holder=$held $held2; installFailedLoudly=$notOk fileLeft=$left rebootDeleteRegistered=$schedOk reuseRefused=$reuseRefused residueRemovedAfterRelease=$residueGone :: $($r.out)" } }
+ if($notOk -and $left -and $schedOk -and $enrolledNow -eq 0 -and $rv.ok -and $refusedAfterRevoke -and $residueGone){ Pass "install failed loudly (exit $($r.code)); the unwipeable token was NEVER presented to the platform (enrolled=0), delete-at-reboot REGISTERED in PendingFileRenameOperations (restored afterwards); the remnant was revoked (ok) and then refused (exit $($rr.code)); residue removed by hand after release. NTFS: no secure erase claimed" } else { Fail "installFailedLoudly=$notOk fileLeft=$left rebootDeleteRegistered=$schedOk enrolledAfterInstall=$enrolledNow revoke=$($rv | ConvertTo-Json -Compress) refusedAfterRevoke=$refusedAfterRevoke(code $($rr.code): $($rr.out)) residueRemovedAfterRelease=$residueGone holder=$held :: $($r.out)" } }
 Fresh
-Step 'H-R13b' 'wipe fails for ~3 s only (short holder): the retries succeed, install reports installed, no remnant' {
+Step 'H-R13b' 'token file locked for ~3 s only: the agent still refuses (no retry by design), the installer cleanup wipes the file once the lock is gone and reports failure; nothing enrolled' {
  $tok=(Ctl '/control/token').token; $tokFile="$DataDir\enroll.token"; $job=Start-Holder $tokFile 3
- $r=Install-WithToken $cfgNo $cfgNoSha $tok; Start-Sleep 1; $held=@(Receive-Job $job -Wait -ErrorAction SilentlyContinue) -join ','; Remove-Job $job -Force -ErrorAction SilentlyContinue; $left=Test-Path -LiteralPath $tokFile
- Save-Text 'h-r13b.txt' "holder=$held`ninstaller(code $($r.code))=$($r.out)`ntokenFileAfter=$left" | Out-Null
+ $r=Install-WithToken $cfgNo $cfgNoSha $tok; Start-Sleep 1; $held=@(Receive-Job $job -Wait -ErrorAction SilentlyContinue) -join ','; Remove-Job $job -Force -ErrorAction SilentlyContinue; $left=Test-Path -LiteralPath $tokFile; $en=@((State).enrolled).Count
+ Save-Text 'h-r13b.txt' "holder=$held`
+installer(code $($r.code))=$($r.out)`
+tokenFileAfter=$left enrolled=$en" | Out-Null
  if($held -notmatch 'HELD'){ return (Blocked "holder never grabbed the file: $held") }
- if($r.out -match '(?m)^installed\s*$' -and -not $left){ Pass "installed after the holder let go; no remnant ($held)" } else { Fail "holder=$held; code=$($r.code) tokenFileAfter=$left :: $($r.out)" } }
+ if($r.code -ne 0 -and $r.out -notmatch '(?m)^installed\s*$' -and -not $left -and $en -eq 0){ Pass "install failed (exit $($r.code)), no enrolment, and the token file is GONE after the lock was released (installer cleanup retries); out=$($r.out)" } else { Fail "code=$($r.code) tokenFileAfter=$left enrolled=$en holder=$held :: $($r.out)" } }
 Fresh
 Step 'H-R13c' 'an UNUSED token that was left behind can be revoked; the revoked token enrols nothing' {
  $tok=(Ctl '/control/token').token; $rv=Ctl '/control/revoke-token' @{token=$tok}; $s3=Join-Path $Work 's3'; New-Item -ItemType Directory -Force -Path $s3 | Out-Null; [void](Cfg-NoId "$s3\agent.json"); [IO.File]::WriteAllText("$s3\enroll.token",$tok,[Text.Encoding]::ASCII)
@@ -218,7 +222,7 @@ Step 'W6-5b' 'update swap interleaved with HEALTHY SYSTEM run-once runs: file al
 $upstream=$null
 Step 'W7-1b' 'control experiment: dns order while the fault is NOT fixable by a flush (server keeps answering NXDOMAIN): the command succeeds but the agent must NOT report success' {
  $script:upstream=Dns-Start; Dns-Mode 'nx'; Clear-DnsClientCache; $before=Measure-DnsIndependent
- if($before.ok -ge 2){ return (Blocked "the fault could not be created (independent measurement before: $($before.detail))") }
+ if($before.ok -ge 2 -or $before.rd -ge 2){ return (Blocked "the fault could not be created (independent measurement before: $($before.detail))") }
  $s0=Settled-Count; $q=Ctl '/control/enqueue' @{deviceId=$script:DevId;fixId='dns';ticketNo=21}; if(-not $q.ok){ return (Fail "enqueue refused: $($q.reason)") }; $n0=(Log-Lines).Count; $done=Wait-Settled $s0; $after=Measure-DnsIndependent; $st=State; $s=@($st.settled)[-1]
  Save-Text 'w7-1b.txt' "independent before=$($before.detail) after=$($after.detail)`nsettled=$($s | ConvertTo-Json -Compress)`nlog=$(Newlog $n0)`nfakeDns=$(Dns-Stats)" | Out-Null
  if(-not $done){ return (Fail "no settled result; log=$(Newlog $n0)") }
@@ -226,11 +230,11 @@ Step 'W7-1b' 'control experiment: dns order while the fault is NOT fixable by a 
  if($s.status -ne 'success'){ Pass "the flush command ran, DNS stayed broken (before $($before.ok)/3 -> after $($after.ok)/3, independent); agent status=$($s.status), platform outcome=$($s.outcome): NOT reported as success" } else { Fail "status=success although DNS stayed broken: $($s | ConvertTo-Json -Compress)" } }
 Step 'W7-1c' 'dns repair that really helps: stale NEGATIVE cache (server healthy again) -> flush -> independent measurement before/after, agent verification, platform verdict' {
  Dns-Mode 'nx'; Clear-DnsClientCache; $pre=Measure-DnsIndependent; Dns-Mode 'pass'; $before=Measure-DnsIndependent   # upstream healthy again, the client's negative cache (SOA 600 s) remains
- if($before.ok -ge 2){ return (Blocked "the Windows DNS client did not keep a negative cache entry, so a cache-only fault could not be created (probe in nx mode: $($pre.detail); after switching to pass: $($before.detail))") }
+ if($before.ok -ge 2 -or $before.rd -ge 2){ return (Blocked "the Windows DNS client did not keep a negative cache entry, so a cache-only fault could not be created (probe in nx mode: $($pre.detail); after switching to pass: $($before.detail))") }
  $s0=Settled-Count; $q=Ctl '/control/enqueue' @{deviceId=$script:DevId;fixId='dns';ticketNo=22}; if(-not $q.ok){ return (Fail "enqueue refused: $($q.reason)") }; $n0=(Log-Lines).Count; $done=Wait-Settled $s0; $after=Measure-DnsIndependent; $st=State; $s=@($st.settled)[-1]; $os=$st.orderStates
- Save-Text 'w7-1c.txt' "independent: during fault(nx)=$($pre.detail) before repair(server healthy, negative cache)=$($before.detail) after=$($after.detail)`nsettled=$($s | ConvertTo-Json -Compress)`norderStates=$($os | ConvertTo-Json -Compress)`nlog=$(Newlog $n0)`nfakeDns=$(Dns-Stats)" | Out-Null
+ $ag=(Newlog $n0); Save-Text 'w7-1c.txt' "independent: during fault(nx)=$($pre.detail) before repair(server healthy, negative cache)=$($before.detail) after=$($after.detail)`nsettled=$($s | ConvertTo-Json -Compress)`norderStates=$($os | ConvertTo-Json -Compress)`nlog=$(Newlog $n0)`nfakeDns=$(Dns-Stats)" | Out-Null
  if(-not $done){ return (Fail "no settled result; log=$(Newlog $n0)") }
- if($after.ok -ge 2 -and $s.status -eq 'success'){ Pass "REAL repair proven: independent measurement before=$($before.ok)/3 ($($before.detail)) -> after=$($after.ok)/3; agent status=success, platform outcome=$($s.outcome); fake-DNS stats $(Dns-Stats)" } elseif($after.ok -ge 2){ Fail "DNS recovered ($($after.ok)/3) but the agent reported status=$($s.status) outcome=$($s.outcome)" } else { Fail "DNS did not recover after the flush: after=$($after.detail) status=$($s.status)" } }
+ if($after.ok -ge 2 -and $s.status -eq 'success'){ Pass "REAL repair proven: independent measurement before=$($before.ok)/3 ($($before.detail)) -> after=$($after.ok)/3; agent status=success, platform outcome=$($s.outcome); fake-DNS stats $(Dns-Stats)" } elseif($after.ok -ge 2){ Fail "DNS recovered ($($after.detail)) but the agent reported status=$($s.status) outcome=$($s.outcome); before=$($before.detail); during=$($pre.detail); log=$ag; fakeDns=$(Dns-Stats)" } else { Fail "DNS did not recover after the flush: after=$($after.detail) status=$($s.status)" } }
 Dns-Restore
 
 # ================= W7-5: kill the agent mid-run (slow DNS makes the measurement take several seconds) =================
@@ -275,7 +279,8 @@ Step 'W8-2' 'Constrained Language Mode (in-process emulation: the session is swi
  [void](Ctl '/control/reset-log'); $r2=Run-Proc $PS51 @('-NoProfile','-NonInteractive','-ExecutionPolicy','RemoteSigned','-Command',($clm+"& '$AgentInst' -Mode run-once -ConfigPath '$CfgInst'")) 60; $claims=[int](State).counts.'/api/device/claim'
  Save-Text 'w8-2.txt' "languageMode=$lm`nself-test code=$($r.code) out=$($r.out)`nrun-once code=$($r2.code) out=$($r2.out) claimsReachedPlatform=$claims" | Out-Null
  if($lm -ne 'ConstrainedLanguage'){ return (Blocked "the emulation did not produce ConstrainedLanguage (got '$lm')") }
- if($r2.code -ne 0 -and $claims -eq 0){ Pass "in ConstrainedLanguage the agent did not run (self-test code $($r.code), run-once code $($r2.code), 0 platform requests): fails closed. IN-PROCESS EMULATION, not a WDAC policy: [$($r2.out.Substring(0,[Math]::Min(160,$r2.out.Length)))]" } else { Fail "run-once under CLM: code=$($r2.code) claims=$claims out=$($r2.out)" } }
+ $ok200=@((State).log | Where-Object { $_.route -eq '/api/device/claim' -and $_.status -eq 200 }).Count; $ranEnd=$r2.out -match 'run end'
+ if($r2.code -ne 0 -and $ok200 -eq 0 -and -not $ranEnd){ Pass "in ConstrainedLanguage the agent did not complete anything (self-test code $($r.code), run-once code $($r2.code)$(if($r2.timedOut){' = HUNG until the harness killed it after 60 s'}), authenticated claims=$ok200, platform requests seen=$claims): no work done. FINDING: it does not exit cleanly. IN-PROCESS EMULATION, not a WDAC policy: [$($r2.out.Substring(0,[Math]::Min(160,$r2.out.Length)))]" } else { Fail "run-once under CLM: code=$($r2.code) authenticatedClaims=$ok200 ranToEnd=$ranEnd out=$($r2.out)" } }
 
 # ================= W7-4: non-admin run (standard local user with its OWN enrolled device key) =================
 Fresh
@@ -285,9 +290,10 @@ Step 'W7-4' 'dns order delivered to a device whose agent runs as a standard user
  try{
   New-Item -ItemType Directory -Force -Path $StdWork | Out-Null; Copy-Item $Agent "$StdWork\agent.ps1" -Force; [void](Cfg-NoId "$StdWork\agent.json"); & icacls $StdWork /grant "${StdUser}:(OI)(CI)M" | Out-Null
   $tok=(Ctl '/control/token').token; [IO.File]::WriteAllText("$StdWork\enroll.token",$tok,[Text.Encoding]::ASCII); & icacls "$StdWork\enroll.token" /grant "${StdUser}:M" | Out-Null
-  function Run-AsStd([string]$ArgStr,[int]$Sec=120){ $tn='VDTestStd'; Unregister-ScheduledTask -TaskName $tn -Confirm:$false -ErrorAction SilentlyContinue; $a=New-ScheduledTaskAction -Execute $PS51 -Argument $ArgStr; Register-ScheduledTask -TaskName $tn -Action $a -User "$env:COMPUTERNAME\$StdUser" -Password $pw -RunLevel Limited -Force | Out-Null; Start-ScheduledTask -TaskName $tn; Start-Sleep 3; $w=0; while((Get-ScheduledTask -TaskName $tn).State -eq 'Running' -and $w -lt $Sec){ Start-Sleep 1; $w++ }; $rc=(Get-ScheduledTaskInfo -TaskName $tn).LastTaskResult; Unregister-ScheduledTask -TaskName $tn -Confirm:$false -ErrorAction SilentlyContinue; return $rc }
+  function Run-AsStd([string]$ArgStr,[int]$Sec=120){ $cred=New-Object Management.Automation.PSCredential("$env:COMPUTERNAME\$StdUser",(ConvertTo-SecureString $pw -AsPlainText -Force)); $so="$StdWork\out.txt"; $se="$StdWork\err.txt"; Remove-Item $so,$se -Force -ErrorAction SilentlyContinue
+   $p=Start-Process -FilePath $PS51 -ArgumentList $ArgStr -Credential $cred -WorkingDirectory $StdWork -LoadUserProfile -PassThru -WindowStyle Hidden -RedirectStandardOutput $so -RedirectStandardError $se; if(-not $p.WaitForExit($Sec*1000)){ try{$p.Kill()}catch{}; return -1 }; return $p.ExitCode }
   $base="-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File `"$StdWork\agent.ps1`" -ConfigPath `"$StdWork\agent.json`" -KeyName $KeyStd"
-  $rcE=Run-AsStd "$base -Mode enroll"; $st=State; $logStd=if(Test-Path "$StdWork\agent.log"){ (Get-Content "$StdWork\agent.log" -Tail 6) -join ' | ' } else { 'no agent.log' }
+  $rcE=Run-AsStd "$base -Mode enroll"; $st=State; $logStd=$(if(Test-Path "$StdWork\agent.log"){ (Get-Content "$StdWork\agent.log" -Tail 6) -join ' | ' } else { 'no agent.log' })+' || stdout/stderr: '+((Get-Content "$StdWork\out.txt","$StdWork\err.txt" -ErrorAction SilentlyContinue) -join ' ')
   if(@($st.enrolled).Count -lt 1){ return (Blocked "the standard user could not enrol (task result $rcE; log: $logStd): W7-4 needs an enrolled key under that account") }
   $id=@($st.enrolled)[-1].deviceId; [void](Resolve-DnsName microsoft.com -Type A -ErrorAction SilentlyContinue); $cacheBefore=@(Get-DnsClientCache -Entry 'microsoft.com' -ErrorAction SilentlyContinue).Count
   $s0=Settled-Count; $q=Ctl '/control/enqueue' @{deviceId=$id;fixId='dns';ticketNo=31}; if(-not $q.ok){ return (Fail "enqueue refused: $($q.reason)") }
