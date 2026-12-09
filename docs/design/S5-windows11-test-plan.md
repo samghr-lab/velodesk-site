@@ -138,3 +138,34 @@ Built: `tools/win-vm-test/test-platform.mjs` (HTTPS server running the REAL `cre
 | W7-2, W7-4, W7-5 | NOT_RUN | the platform never signs human-category fixes and the harness does not confirm them (agent policy is covered by tests I1–I11 on PowerShell 5.1); non-admin run needs a standard-user device key; a kill mid-run cannot be timed with a sub-second dns flush |
 
 Real defects/gaps this found: (1) allow-list entry is single-use (harness issue, fixed by a fresh platform); (2) crash-before-gate is unprotected (open risk R-12 in the status doc); (3) token file remains after a failed wipe (open risk R-13); (4) the harness itself leaked the token on a command line (harness fixed). Not covered anywhere on Windows: TPM, Authenticode/AllSigned/WDAC hosts, EDR/AV interference on a managed fleet, real DNS fault repair with verification, domain-joined devices, Windows 11 x64 client.
+
+## 13. Hardening run (R-12, R-13, R-19) and missing evidence — hosted `windows-2025`, 2026-12-09
+
+Commit `175fb76` on `ci/windows-first-run`; workflow `s5-windows-p4567` (job log), runner `tools/win-vm-test/Run-Hardening.ps1` (second step of the job), old runner `Run-Phase4567.ps1` re-run unchanged in its checks (only the config no longer pins a placeholder `deviceId`, see R-19) → **FAIL=0** for both. Throwaway keys/PKI only, in-memory platform, hosted runner: NOT an owner VM, no TPM, no snapshot, not domain-joined. CI success is not a security certificate.
+
+Classification: **Passed / Failed / Blocked / Not Tested**. Earlier runs of this segment failed for real reasons that were fixed in code or in a wrong harness expectation (no test was relaxed to pass): `MoveFileEx` got an empty string instead of NULL (delete-at-reboot was never registered; fixed in the installer), the old runner pinned a placeholder device id that R-19 now (correctly) refuses, a reinstall with the shipped v1 package is refused by the downgrade floor (kept; recovery needs a package ≥ floor), my R-13 expectation ignored that the Agent refuses to use a token it cannot wipe.
+
+| ID | Class | Evidence (hosted windows-2025) |
+|---|---|---|
+| H-R19 | Passed | ONE install, config without `deviceId`: `device-id.txt` = platform id; SYSTEM task authenticated claim 200 as that id; both tasks run the Launcher; no write ACL for Users; **4688 auditing proven live by a positive canary** (20 events) and the token is in none |
+| H-R19b | Passed | config pinning another id → `device id refused: device_id_mismatch`; malformed state → `bad_device_state`; 0 requests sent in both |
+| H-R12a | Passed | v2 installed through the Launcher-run update task; marker cleared by a healthy cycle |
+| H-R12b | Passed | crash in the run-once path: Launcher restored v2 after 4 task runs, no manual reinstall (`launcher: rolled_back (crash_loop)`), floor raised |
+| H-R12c | Passed | crash BEFORE the Agent health gate (first statements, run-once only, self-test passes): restored by the Launcher, no new `health gate` line from the Agent |
+| H-R12d | Passed | unparsable agent file + `.prev`: restored at next start, authenticated claim afterwards |
+| H-R12e | Passed | no `.prev`: fails closed (`no_previous`, task rc=1, 0 platform requests); the shipped v1 package is REFUSED by the floor; installer with a package ≥ floor recovers without a token |
+| H-R13a | Passed | token file locked 100 s: Agent refuses to use it (enrolled=0 — the token never left the machine), install fails loudly (exit 1), `PendingFileRenameOperations` registered (then restored), remnant revoked, then refused |
+| H-R13b | Passed | token file locked ~3 s: Agent still refuses (no retry by design), installer cleanup wipes after release, install fails, nothing enrolled |
+| H-R13c | Passed | unused token revoked (`revokeEnrollmentToken`) → enrolment refused |
+| W6-5b | Passed | 163 samples of the agent file during a real swap, all parseable, old and new both seen, 14 healthy SYSTEM claims, no rollback, marker cleared |
+| W7-1b | Passed | control: flush ran, DNS stayed broken (independent 0/3 → 0/3) → agent status `failed`, platform `escalate`, NOT success |
+| **W7-1c** | **Blocked (finding)** | the stale-negative-cache fault exists for applications (`getaddrinfo` 0/3) but the Agent's own measurement `Resolve-DnsName -DnsOnly` sees 3/3 from the server, so the Agent cannot see this fault or prove its repair (it answers `inconclusive`). **A verified-success DNS repair is NOT demonstrated.** Changing the shared measurement is an owner decision (it touches the shared core used by the endpoint scenarios) |
+| W7-2 | Passed | signed orders for network/sfc/slow/explorer (approved) and audio (as automatic): `request refused by local policy: fix_not_runnable_here`; run-start count unchanged |
+| W7-3b | Passed | other device → `wrong_device`; expired → `expired` |
+| W7-4 | Passed | agent as a standard local user with its own enrolled key: signed result status `blocked`, outcome `escalate`; a DNS-cache canary survived (no flush) |
+| W7-5 | Passed (limited) | agent killed after `run start`: no `run end`, 0 settled records, never success. The Agent itself logs nothing at the next start; the order stays unsettled until the platform reconcile closes it (reconcile tested only locally, M5-xx/S5 tests, not on this harness) |
+| W8-1 | Passed | machine policy AllSigned (registry GPO scope): the unsigned Launcher/Agent do not run, 0 requests, service resumes when the policy is removed. Needs Authenticode before such a machine is supported |
+| W8-2 | Passed (emulation) | in-process ConstrainedLanguage: no work done, 0 authenticated claims, **the run-once HANGS until killed** (60 s) — bounded only by the task's ExecutionTimeLimit; not a WDAC test |
+| W4-5 | Blocked | no TPM/vTPM on the runner. Owner script prepared: `tools/win-vm-test/Test-Tpm-Owner.ps1` (never run) |
+| W8-3 | Not Tested | WDAC, EDR, domain-joined/GPO from a domain: no environment |
+| 4688 | Passed (limited) | auditing enabled by the harness with a positive canary, then restored; proves the token is absent from process-creation events **on this host only** (no real EDR/SIEM) |
