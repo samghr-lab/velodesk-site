@@ -169,3 +169,7 @@ Classification: **Passed / Failed / Blocked / Not Tested**. Earlier runs of this
 | W4-5 | Blocked | no TPM/vTPM on the runner. Owner script prepared: `tools/win-vm-test/Test-Tpm-Owner.ps1` (never run) |
 | W8-3 | Not Tested | WDAC, EDR, domain-joined/GPO from a domain: no environment |
 | 4688 | Passed (limited) | auditing enabled by the harness with a positive canary, then restored; proves the token is absent from process-creation events **on this host only** (no real EDR/SIEM) |
+
+## 14. Candidate DNS measurement, isolated (2026-12-09) — see `docs/design/S5-dns-measurement-proposal.md`
+
+Workflow `s5-windows-dns-measure` (hosted `windows-2025`, real Windows DNS client, loopback fake DNS, no Agent/platform), run 48376506512: **D-1…D-8 all Passed** (healthy, stale negative entry seen by getaddrinfo but not by the old path, repair proven by 3 fresh-process probes + server-side re-query evidence, flush control, NXDOMAIN, outage, slow DNS, unroutable server, unstable). A first run FAILED D-2/D-3/D-3b because my assumption was wrong: the negative entry lives only ≈ 4 s on this host, not minutes; the steps were redesigned to measure inside that window (the criteria were not relaxed: success still needs a fault observed before and ≥ 2 names in EVERY repeat after). Not applied to the Agent; W7-1c in §13 stays **Blocked** until the owner approves the proposal. Linux: `S5-DM1..DM4`. Regression: `node --test tests/*.test.mjs` → 1042 tests, 1038 pass, 1 fail = M5-04 (unchanged baseline), 3 skipped.
