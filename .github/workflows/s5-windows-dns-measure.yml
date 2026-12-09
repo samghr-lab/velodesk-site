@@ -1,0 +1,43 @@
+# Isolated evidence for the CANDIDATE DNS measurement (TEST ONLY): fake DNS server + real Windows DNS client; no Agent, no platform.
+# windows-2025 = Windows Server 2025 (x64) ONLY (owner CI policy). Hosted runners are NOT owner VMs: no snapshot, no TPM. No secrets, no deployment, no production keys.
+name: s5-windows-dns-measure
+on:
+  workflow_dispatch:
+  push:
+    branches: [ci/windows-first-run]
+    paths: ["tools/dns-measure/**", "tools/win-vm-test/Run-DnsMeasure.ps1", "tools/win-vm-test/fake-dns.mjs", ".github/workflows/s5-windows-dns-measure.yml"]
+permissions:
+  contents: read
+jobs:
+  s5-dns-measure:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: package.json
+      - name: Environment facts
+        shell: powershell
+        run: |
+          $PSVersionTable | Out-String
+          (Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,BuildNumber,OSArchitecture | Format-List | Out-String)
+          try { Get-Tpm | Out-String } catch { 'Get-Tpm unavailable' }
+      - name: Isolated DNS measurement evidence
+        shell: powershell
+        run: |
+          .\tools\win-vm-test\Run-DnsMeasure.ps1 -Repo "$env:GITHUB_WORKSPACE" -Evidence "$env:RUNNER_TEMP\vd\ev-dns"
+      - name: Show results
+        if: always()
+        shell: powershell
+        run: Get-Content "$env:RUNNER_TEMP\vd\ev-dns\results.md" -ErrorAction SilentlyContinue
+      - uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3
+        if: always()
+        with:
+          name: s5-dns-measure-evidence-windows-2025
+          path: ${{ runner.temp }}/vd/ev-dns
+          retention-days: 14
