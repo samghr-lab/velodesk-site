@@ -37,6 +37,7 @@ try {
   $cfg=Join-Path $Evidence 'cfg.json'
   $r1=RunScript (Join-Path $d 'VeloDesk-DeviceAgent.ps1') @('-Mode','self-test','-ConfigPath',$cfg)
   $r1.out | Set-Content (Join-Path $Evidence 'signed-selftest.txt')
+  Write-Host ('--- AS-4 output: ' + $r1.out.Substring(0,[Math]::Min(700,$r1.out.Length)))
   Rec 'AS-4' ($r1.out -match 'agentVersion') "SIGNED device agent EXECUTES under AllSigned (self-test printed its version; exit=$($r1.code) because the test config is absent)"
   $r2=RunScript (Join-Path $Repo 'agent\device\VeloDesk-DeviceAgent.ps1') @('-Mode','self-test','-ConfigPath',$cfg)
   $r2.out | Set-Content (Join-Path $Evidence 'unsigned-selftest.txt')
@@ -53,6 +54,7 @@ try {
   # launcher: signed launcher + signed agent under AllSigned must at least parse and refuse cleanly without a config (no crash from the signature layer)
   $r5=RunScript (Join-Path $d 'VeloDesk-DeviceLauncher.ps1') @('-Mode','run-once','-AgentPath',(Join-Path $d 'VeloDesk-DeviceAgent.ps1'),'-ConfigPath',$cfg)
   $r5.out | Set-Content (Join-Path $Evidence 'launcher-signed.txt')
+  Write-Host ('--- AS-8 output: ' + $r5.out.Substring(0,[Math]::Min(700,$r5.out.Length)))
   Rec 'AS-8' ($r5.out -notmatch 'not digitally signed|cannot be loaded because') "signed launcher is NOT blocked by AllSigned (it then fails on the missing test config, exit=$($r5.code))"
 } finally {
   if((Get-Location).Path -eq $Repo){Pop-Location}
