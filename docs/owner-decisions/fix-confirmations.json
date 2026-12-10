@@ -1,0 +1,4 @@
+{
+  "_comment": "S5 D3: per-fix OWNER confirmation. A fix may appear in lib/platform/execution-policy.mjs OWNER_CONFIRMED only if it has an entry here with confirmed:true, decidedBy, decidedAt (ISO date) and a scope note. Written by the OWNER, not by Claude. Empty = nothing executes.",
+  "decisions": {}
+}
