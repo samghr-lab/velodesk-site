@@ -258,6 +258,24 @@ function Get-VdServiceState([string]$Name){$s=Get-Service -Name $Name -ErrorActi
 function Get-VdTempCount{ try{ $t=$env:TEMP; if([string]::IsNullOrEmpty($t)){return $null}; $n=@(Get-ChildItem -LiteralPath $t -Force -ErrorAction Stop).Count; return [int]$n }catch{ return $null } }
 # ---- Phase 3 measurements: READ-ONLY. $null = could not be measured (then the check is simply not reported and the status stays inconclusive; absence is never read as success) ----
 function Get-VdDnsCount{ try{ if(-not (Get-Command Resolve-DnsName -ErrorAction SilentlyContinue)){return $null}; $ok=0; foreach($n in $DnsNames){ try{ $r=@(Resolve-DnsName -Name $n -Type A -DnsOnly -ErrorAction Stop); if($r.Count -gt 0){$ok++} }catch{} }; return [int]$ok }catch{ return $null } }
+# ---- Phase 3b (S5): DNS measured ALSO through the APPLICATION resolver path (getaddrinfo, which honours the DNS client cache incl. its negative cache). Read-only. The old Get-VdDnsCount above is kept and still measured.
+# The value reported in the unchanged dns_resolve check is the MINIMUM of both paths (a name counts only if every measured path resolves it). The extra evidence is NOT part of the result contract (result-v3/v4 unchanged): it goes to the console / the device log only.
+# observed_recovery = a fault was seen before and every measurement after the repair resolves >= 2 names. repair_verified additionally needs the fault to have PERSISTED across repeated probes over >= 20 s BEFORE the repair (so that natural expiry of a negative cache entry is excluded as the explanation) and the app path to have been measured.
+# Without repair_verified a would-be success is reported as inconclusive. Even then the evidence is temporal association, not proof of cause (a server may heal at the very moment of the repair).
+$DnsPersistProbes=5; $DnsPersistGapSec=5; $DnsAfterRuns=3; $DnsAfterGapSec=2; $DnsProbeTimeoutMs=8000
+function Get-VdAppResolveSet([string[]]$Names,[int]$TimeoutMs){ $ts=@(); foreach($n in $Names){ try{ $ts+=,([System.Net.Dns]::GetHostAddressesAsync($n)) }catch{ $ts+=,$null } }; $sw=[Diagnostics.Stopwatch]::StartNew(); $out=@(); foreach($t in $ts){ if($null -eq $t){ $out+='fail'; continue }; $left=[Math]::Max(1,$TimeoutMs-[int]$sw.ElapsedMilliseconds); $d=$false; try{ $d=$t.Wait($left) }catch{ $d=$true }; if(-not $d){ $out+='timeout' } elseif($t.IsFaulted -or $t.IsCanceled){ $out+='fail' } elseif(@($t.Result).Count -gt 0){ $out+='ok' } else { $out+='fail' } }; return $out }
+function Get-VdDnsAppCount{ try{ $r=@(Get-VdAppResolveSet $DnsNames $DnsProbeTimeoutMs); if($r.Count -ne $DnsNames.Count){return $null}; return [int]@($r | Where-Object { $_ -eq 'ok' }).Count }catch{ return $null } }
+function Get-VdDnsPair{ $o=Get-VdDnsCount; $a=Get-VdDnsAppCount; $e=$null; if($null -ne $o){ if($null -ne $a){ $e=[int][Math]::Min($o,$a) } else { $e=[int]$o } }; return @{old=$o;app=$a;eff=$e} }
+function Get-VdDnsPersistence($B){ $p=@{ran=$false;probes=1;seconds=0;persisted=$false}; if($null -eq $B -or $null -eq $B.eff -or $B.eff -ge 2 -or $null -eq $B.app){ return $p }; $p.ran=$true; $all=$true
+ for($i=1;$i -lt $DnsPersistProbes;$i++){ Start-Sleep -Seconds $DnsPersistGapSec; $x=Get-VdDnsPair; $p.probes=$i+1; $p.seconds=$i*$DnsPersistGapSec; if($null -eq $x.eff -or $null -eq $x.app -or $x.eff -ge 2){ $all=$false; break } }
+ $p.persisted=($all -and $p.probes -ge $DnsPersistProbes); return $p }
+function Get-VdDnsAfter($B,$P){ $runs=@(); for($i=0;$i -lt $DnsAfterRuns;$i++){ if($i -gt 0){ Start-Sleep -Seconds $DnsAfterGapSec }; $runs+=,(Get-VdDnsAppCount) }; $old=Get-VdDnsCount   # the first application-path probe is taken immediately after the repair commands
+ $appOk=($null -ne $B -and $null -ne $B.app -and @($runs | Where-Object { $null -eq $_ }).Count -eq 0); $e=$null; if($null -ne $old){ $e=[int]$old; if($appOk){ $m=[int]($runs | Measure-Object -Minimum).Minimum; if($m -lt $e){$e=$m} } }
+ $fault=($null -ne $B -and $null -ne $B.eff -and $B.eff -lt 2); $obs=($fault -and $null -ne $e -and $e -ge 2); $ver=($obs -and $appOk -and $null -ne $P -and $P.persisted)
+ $why= if($ver){'verified'} elseif(-not $obs){'no_observed_recovery'} elseif(-not $appOk){'app_path_unavailable'} elseif(-not $P.ran){'persistence_not_checked'} else {'fault_not_persistent_possible_self_healing'}
+ $line="dns_evidence: observed_recovery=$obs repair_verified=$ver reason=$why before(old=$($B.old) app=$($B.app) eff=$($B.eff)) persistence(ran=$($P.ran) probes=$($P.probes) seconds=$($P.seconds) persisted=$($P.persisted)) after(old=$old app=$((@($runs) | ForEach-Object { [string]$_ }) -join ',') eff=$e) note=temporal_association_not_proof_of_cause"
+ return @{eff=$e;observed=$obs;verified=$ver;reason=$why;line=$line} }
+function Get-VdDnsGate([string]$Mode,[string]$Status,$A){ if($Mode -ne 'dns' -or $null -eq $A){ return $Status }; if($Status -eq 'success' -and -not $A.verified){ return 'inconclusive' }; return $Status }
 # none = no default route; present = a route but no answer; answers = ICMP reply OR a reachable neighbour entry. ICMP alone is never the verdict.
 function Get-VdGateway{ try{
   # with no default route Get-NetRoute THROWS "No MSFT_NetRoute objects found" (ObjectNotFound) instead of returning nothing (seen on real Windows 11): that is the answer "none", not an unmeasurable check
@@ -500,7 +518,7 @@ function Invoke-VdRun($Req,$Key,[string]$Rule){
  if($RestoreRequired[$mode]){ $ctx.rp=New-VdRestorePoint $mode ([string]$Req.runId) }
  $dec=Get-RestoreDecision $mode $ctx.rp.status $Rule; if(-not $dec.proceed){ return (& $stop 'blocked_restore_point') }
  $orig=@{}; if($Svc.ContainsKey($mode)){ foreach($n in $Svc[$mode]){ $st=Get-VdServiceState $n; if(-not $st){ return (& $stop 'error') }; $orig[$n]=$st } }
- $vb=@{}; switch($mode){ 'dns'{$vb.dns=Get-VdDnsCount} 'printer'{$vb.spool=Get-VdSpoolCount} }
+ $vb=@{}; $dnsB=$null; $dnsP=$null; $dnsA=$null; $script:VdDnsEvidence=$null; switch($mode){ 'dns'{$dnsB=Get-VdDnsPair; $vb.dns=$dnsB.eff; $dnsP=Get-VdDnsPersistence $dnsB} 'printer'{$vb.spool=Get-VdSpoolCount} }
  $state='running'
  try{
   foreach($st in ($x.c -split '; ')){ $ctx.changes=$true; $ctx.ran+=$st; $r=Invoke-VdStep $st; $ctx.steps+=,$r; if((Get-ExitClass $r.tool $r.exitCode) -eq 'failed'){ $state='failed'; break } }
@@ -516,7 +534,7 @@ function Invoke-VdRun($Req,$Key,[string]$Rule){
   try{
    if($state -ne 'interrupted'){
     switch($mode){
-     'dns'{ $da=Get-VdDnsCount; if($null -ne $da){ $ctx.verification+=,@{check='dns_resolve';before=$vb.dns;after=[int]$da;total=$DnsNames.Count}; $after+="DNS names resolved: $($vb.dns) -> $da of $($DnsNames.Count)" } }
+     'dns'{ $dnsA=Get-VdDnsAfter $dnsB $dnsP; $da=$dnsA.eff; $script:VdDnsEvidence=$dnsA.line; if($null -ne $da){ $ctx.verification+=,@{check='dns_resolve';before=$vb.dns;after=[int]$da;total=$DnsNames.Count}; $after+="DNS names resolved: $($vb.dns) -> $da of $($DnsNames.Count)" } }
      'printer'{ $sa=Get-VdSpoolCount; if($null -ne $sa){ $ctx.verification+=,@{check='spool_files';before=$vb.spool;after=[int]$sa}; $after+="Spool files: $($vb.spool) -> $sa" } }
     }
    }
@@ -525,6 +543,7 @@ function Invoke-VdRun($Req,$Key,[string]$Rule){
   finally{
    if(-not $measured){$state='interrupted'; $ctx.verification=@()}
    $ctx.after=$after; $ctx.outcome=Get-Outcome $state $ctx.steps $svcEv; $ctx.status=Get-ResultStatus $mode $state $ctx.steps $svcEv $ctx.verification
+   $ctx.status=Get-VdDnsGate $mode $ctx.status $dnsA
    $script:VdLastSigned=Get-SignedResult (New-ResultObject $ctx) $Key
   }
  }
@@ -560,7 +579,7 @@ function Invoke-VdCycle([string]$ConfigFile,[string]$ScriptPath){
  $signed=Invoke-VdRun $req $key 'block'
  $pd=Join-Path $dir 'pending'; New-Item -ItemType Directory -Force -Path $pd | Out-Null; $pf=Join-Path $pd ("$($req.runId).json"); [System.IO.File]::WriteAllText($pf,(ConvertTo-Canonical $signed),(New-Object System.Text.UTF8Encoding($false)))
  Send-VdPendingResults $cfg $key $dir
- Write-VdLog $dir "run end run=$($req.runId) status=$($signed.status)"
+ Write-VdLog $dir "run end run=$($req.runId) status=$($signed.status)"; if($script:VdDnsEvidence){ Write-VdLog $dir ([string]$script:VdDnsEvidence); $script:VdDnsEvidence=$null }
  return "ran:$($signed.status)"
 }
 

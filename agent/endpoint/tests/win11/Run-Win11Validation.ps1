@@ -361,9 +361,10 @@ switch($Only){
   # The Agent's REAL probe functions (extracted from the Agent file by AST, not re-implemented) run in a fresh Windows PowerShell 5.1 process under three real proxy setups (WinINET per-user proxy), then the SERVER derives the status for those measurements.
   $null=Ensure-Enroll
   $tx=[IO.File]::ReadAllText($agent); $t=$null;$e=$null; $ast=[Management.Automation.Language.Parser]::ParseFile($agent,[ref]$t,[ref]$e)
-  $allFn=@($ast.FindAll({param($x) $x -is [Management.Automation.Language.FunctionDefinitionAst]},$true)); $fn=@('Get-VdDnsCount','Get-VdGateway','Get-VdWebCount') | ForEach-Object { $n=$_; ($allFn | Where-Object { $_.Name -eq $n } | Select-Object -First 1).Extent.Text }
+  $allFn=@($ast.FindAll({param($x) $x -is [Management.Automation.Language.FunctionDefinitionAst]},$true)); $fn=@('Get-VdDnsCount','Get-VdGateway','Get-VdWebCount','Get-VdAppResolveSet','Get-VdDnsAppCount')   # S5: the application-path DNS functions are extracted too (the old ones stay) | ForEach-Object { $n=$_; ($allFn | Where-Object { $_.Name -eq $n } | Select-Object -First 1).Extent.Text }
   $dnsLine=($tx -split "`n" | Where-Object { $_ -match '^\$DnsNames=' } | Select-Object -First 1)
-  $probe=Join-Path $OutDir 'probe.ps1'; Set-Content $probe -Value ($dnsLine + "`n" + ($fn -join "`n") + "`n" + '$r=@{dns=(Get-VdDnsCount);gw=(Get-VdGateway);web=(Get-VdWebCount)}; $r | ConvertTo-Json -Compress') -Encoding UTF8
+  $dnsLine=$dnsLine+"`n"+(($tx -split "`n" | Where-Object { $_ -match '^\$DnsPersistProbes=' } | Select-Object -First 1))
+  $probe=Join-Path $OutDir 'probe.ps1'; Set-Content $probe -Value ($dnsLine + "`n" + ($fn -join "`n") + "`n" + '$r=@{dns=(Get-VdDnsCount);gw=(Get-VdGateway);web=(Get-VdWebCount);dnsApp=(Get-VdDnsAppCount)}; $r | ConvertTo-Json -Compress') -Encoding UTF8
   $reg='HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
   $keep=@{}; foreach($n in 'ProxyEnable','ProxyServer','ProxyOverride','AutoConfigURL'){ $keep[$n]=(Get-ItemProperty $reg -Name $n -ErrorAction SilentlyContinue).$n }
   $sim=Join-Path $PSScriptRoot 'proxy-sim.mjs'
@@ -383,6 +384,7 @@ switch($Only){
     $b='{"dns":0,"gw":"answers","web":0}'
     $m=Probe 'direct' $null 0
     if($m){ $d=(Derive $b $m); Rec 'P3PROXY-direct' $(if($m.web -ge 1){'PASS'}else{'INCONCLUSIVE'}) 'no proxy: the web probes reach the Internet' ("measured=$($m | ConvertTo-Json -Compress); server derives $d") }
+    if($m){ Rec 'P3PROXY-dnsapp' $(if($null -ne $m.dnsApp -and [int]$m.dnsApp -ge 0 -and [int]$m.dnsApp -le 3){'PASS'}else{'FAIL'}) 'S5: the application-path DNS probe, extracted from the Agent by AST, returns a count (0..3)' ("dns(old)=$($m.dns) dnsApp(new)=$($m.dnsApp)") }
     $m=Probe 'forward' 'forward' 18081
     if($m){ $d=(Derive $b $m); Rec 'P3PROXY-forward' $(if($m.web -ge 1){'PASS'}else{'FAIL'}) 'a WORKING proxy (system proxy setting): the probes honour it and the web counts' ("measured=$($m | ConvertTo-Json -Compress); proxy log lines=$(@(Get-Content (Join-Path $OutDir 'proxy-forward.log') -ErrorAction SilentlyContinue).Count); server derives $d") }
     $m=Probe 'captive' 'captive' 18082

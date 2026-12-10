@@ -49,6 +49,7 @@ const EXPECT = { // exit code of the process, status in the signed result (/4), 
   S37: [1, "failed", "failed", true], S38: [0, "success", "success", true], S39: [0, "success", "success", true], S40: [0, "inconclusive", "inconclusive", true], S41: [0, "inconclusive", "inconclusive", true],
   S42: [1, "failed", "failed", true], S43: [0, "inconclusive", "inconclusive", true], S44: [0, "inconclusive", "inconclusive", true], S45: [7, "partial", "partial", true], S46: [1, "failed", "failed", true],
   S47: [null, "interrupted", "interrupted", true], S48: [null, "interrupted", "interrupted", true], S49: [0, "success", "success", true],
+  S50: [0, "success", "success", true], S51: [1, "failed", "failed", true], S52: [0, "inconclusive", "inconclusive", true], S53: [0, "inconclusive", "inconclusive", true], S54: [1, "failed", "failed", true], S55: [0, "success", "success", true],
 };
 test("SC-00 the card is declared as written by the executor and lists what it does not know", () => {
   const c = JSON.parse(fs.readFileSync("agent/endpoint/tests/windows-card.json", "utf8")); assert.match(c._note, /WRITTEN BY THE EXECUTOR/); assert.match(c._note, /محاكاة تنفيذ/); assert.ok(c.unknowns.length >= 3);
@@ -127,4 +128,28 @@ test("SC-99 non-vacuity: the scenarios cover every unified status, a blocked and
   for (const id of wins) { const r = run(id).raw; if (["audio", "update"].includes(r.mode)) assert.ok(r.services.every((s) => s.finalState === "running")); else assert.ok(r.verification.length > 0, id + ": success without any measurement"); }
   assert.ok(wins.length >= 10); for (const m of ["slow", "dns", "network", "printer", "explorer", "audio", "update"]) assert.ok(wins.some((id) => run(id).raw.mode === m), m + " has a verified success");
   for (const id of Object.keys(EXPECT)) if (run(id).raw.mode === "sfc") assert.notEqual(run(id).raw.status, "success", "sfc has no check: never success");
+});
+
+/* S5: DNS also measured through the application resolver path (simulated here by the declared 4th substitution). The result CONTRACT must not change; the extra evidence is console/log only. */
+const ev = (id) => { run(id); const f = path.join(root, id, "console.txt"); return ((fs.existsSync(f) ? fs.readFileSync(f, "utf8") : "").match(/dns_evidence: .*/) || [""])[0]; };
+test("SC-DNS-1 the contract is unchanged: a dns result has exactly the same keys and the same dns_resolve entry shape as before; no new field anywhere", (t) => {
+  if (need(t)) return; const base = run("S13").raw, keys = (o) => Object.keys(o).sort().join(",");
+  for (const id of ["S50", "S51", "S52", "S53", "S54", "S55", "S32", "S34"]) { const r = run(id).raw; assert.equal(keys(r), keys(base), id + ": top-level keys"); for (const v of r.verification) { assert.equal(v.check, "dns_resolve"); assert.equal(keys(v), "after,before,check,total"); assert.ok(Number.isInteger(v.after) && v.total === 3); } assert.ok(!JSON.stringify(r).includes("dns_resolve_app") && !JSON.stringify(r).includes("repair_verified"), id + ": no new evidence fields in the signed result"); }
+});
+test("SC-DNS-2 a stale negative cache (old path blind) is now verified as success, with the contract value = minimum of both paths", (t) => {
+  if (need(t)) return; const x = run("S50"); assert.deepEqual(x.raw.verification, [{ check: "dns_resolve", before: 0, after: 3, total: 3 }]);
+  assert.match(ev("S50"), /observed_recovery=True repair_verified=True reason=verified/); assert.match(ev("S50"), /before\(old=3 app=0 eff=0\) persistence\(ran=True probes=5 seconds=20 persisted=True\)/);
+});
+test("SC-DNS-3 observed_recovery and repair_verified are separate: a self-healing fault is observed_recovery=True but repair_verified=False and the status is NOT success", (t) => {
+  if (need(t)) return; assert.match(ev("S52"), /observed_recovery=True repair_verified=False reason=fault_not_persistent_possible_self_healing/); assert.equal(run("S52").raw.status, "inconclusive");
+  assert.match(ev("S53"), /observed_recovery=True repair_verified=False reason=app_path_unavailable/); assert.equal(run("S53").raw.status, "inconclusive");
+});
+test("SC-DNS-4 the stricter path never makes a result rosier: app path failing/unstable after the repair gives failed even if the old path passes; the old-path-only fault still verifies", (t) => {
+  if (need(t)) return; assert.equal(run("S51").raw.status, "failed"); assert.equal(run("S54").raw.status, "failed"); assert.match(ev("S54"), /app=3,0,3 eff=0/);
+  assert.equal(run("S55").raw.status, "success"); assert.match(ev("S55"), /repair_verified=True/);
+});
+test("SC-DNS-5 no behaviour change for the earlier dns scenarios (default: the application path mirrors the old pair) and no extra signed-result content", (t) => {
+  if (need(t)) return; for (const id of ["S13", "S32", "S33", "S34", "S35"]) { const r = run(id); assert.equal(r.raw.status, EXPECT[id][1], id); }
+  assert.match(ev("S13"), /repair_verified=True/); assert.match(ev("S34"), /observed_recovery=False/);
+  const ps = fs.readFileSync("agent/endpoint/tests/Run-AgentScenario.ps1", "utf8"); assert.match(ps, /exactly three substitutions/); assert.match(ps, /substitution 4 not found/);
 });

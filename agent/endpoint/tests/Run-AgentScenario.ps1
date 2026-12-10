@@ -20,6 +20,10 @@ $n=[regex]::Matches($src,'(?m)^function IsAdmin\{.*\}\s*$').Count; if($n -ne 1){
 $src=[regex]::Replace($src,'(?m)^function IsAdmin\{.*\}\s*$','function IsAdmin{ return [bool]$global:VDT.admin }')
 $d="[Environment]::GetFolderPath('Desktop')"; if(-not $src.Contains($d)){throw 'substitution 3 not found'}
 $src=$src.Replace($d,"'"+$OutDir.Replace("'","''")+"'")
+# (4) DECLARED, added with the S5 application-path DNS measurement and asserted like the three above: the single function that calls System.Net.Dns (getaddrinfo) is replaced by a simulated resolver (Mock-AppResolveSet below).
+#     Everything else of the new measurement (pairing, persistence probes, after-runs, gate) runs unmodified.
+$n=[regex]::Matches($src,'(?m)^function Get-VdAppResolveSet\(.*$').Count; if($n -ne 1){throw 'substitution 4 not found'}
+$src=[regex]::Replace($src,'(?m)^function Get-VdAppResolveSet\(.*$','function Get-VdAppResolveSet([string[]]$Names,[int]$TimeoutMs){ return (Mock-AppResolveSet $Names) }')
 $copy=Join-Path $OutDir 'agent-under-test.ps1'; [IO.File]::WriteAllText($copy,$src,$enc)
 # ---- the simulated machine ----
 $svc=@{}; foreach($p in $card.services.PSObject.Properties){$svc[$p.Name]=[string]$p.Value}
@@ -37,6 +41,13 @@ function global:Pair($name,$d0,$d1){ $v=$global:VDT.sc.$name; if($null -ne $v){ 
 function global:T($what){[void]$global:VDT.trace.Add($what); if($what -match '^(ipconfig|netsh|sfc|dism|Stop-Service|Start-Service|Restart-Service|Remove-Item|Stop-Process)'){$global:VDT.phase=1}}
 function global:Get-Command{param($Name,$ErrorAction) if($Name -eq 'Resolve-DnsName' -and $global:VDT.sc.dnsUnmeasurable){return $null}; Microsoft.PowerShell.Core\Get-Command @PSBoundParameters}
 function global:Resolve-DnsName{[CmdletBinding()]param($Name,$Type,[switch]$DnsOnly) if($global:VDT.sc.interruptAtMeasure -and $global:VDT.phase -eq 1){throw (New-Object System.Management.Automation.PipelineStoppedException)}; $i=[array]::IndexOf(@('microsoft.com','cloudflare.com','wikipedia.org'),[string]$Name); if($i -ge 0 -and $i -lt [int](Pair 'dns' 0 3)){ return (New-Object PSObject -Property @{Name=$Name;Type='A'}) }; throw "DNS name does not exist: $Name"}
+# application-path DNS (getaddrinfo) simulation. dnsApp=[before,after] counts (default: the same pair as `dns`), dnsAppSeq = counts for the successive calls BEFORE the fix (before probe, then the persistence probes),
+# dnsAppAfterSeq = counts for the successive after-runs, appUnmeasurable = the resolver cannot be used.
+$global:VDT.appBefore=0; $global:VDT.appAfter=0
+function global:Mock-AppResolveSet($Names){ $sc=$global:VDT.sc; if($sc.appUnmeasurable){throw 'no resolver'}; $c=$null
+ if($global:VDT.phase -eq 0){ $k=$global:VDT.appBefore; $global:VDT.appBefore++; if($null -ne $sc.dnsAppSeq -and $k -lt @($sc.dnsAppSeq).Count){ $c=[int]@($sc.dnsAppSeq)[$k] } elseif($null -ne $sc.dnsApp){ $c=[int]$sc.dnsApp[0] } else { $c=[int](Pair 'dns' 0 3) } }
+ else { $k=$global:VDT.appAfter; $global:VDT.appAfter++; if($null -ne $sc.dnsAppAfterSeq -and $k -lt @($sc.dnsAppAfterSeq).Count){ $c=[int]@($sc.dnsAppAfterSeq)[$k] } elseif($null -ne $sc.dnsApp){ $c=[int]$sc.dnsApp[1] } else { $c=[int](Pair 'dns' 0 3) } }
+ $o=@(); for($i=0;$i -lt @($Names).Count;$i++){ if($i -lt $c){$o+='ok'}else{$o+='fail'} }; return $o }
 function global:Get-NetRoute{[CmdletBinding()]param($DestinationPrefix) if($global:VDT.sc.gwUnmeasurable){throw 'no network stack'}; if((Pair 'gw' 'answers' 'answers') -eq 'none'){ $er=New-Object System.Management.Automation.ErrorRecord((New-Object System.Exception "No MSFT_NetRoute objects found with property 'DestinationPrefix' equal to '0.0.0.0/0'"),'CmdletizationQuery_NotFound_DestinationPrefix',[System.Management.Automation.ErrorCategory]::ObjectNotFound,'0.0.0.0/0'); $PSCmdlet.ThrowTerminatingError($er) }; New-Object PSObject -Property @{NextHop='192.168.1.1';RouteMetric=25}}
 function global:Test-Connection{[CmdletBinding()]param($ComputerName,$Count,[switch]$Quiet) return ((Pair 'gw' 'answers' 'answers') -eq 'answers' -and -not $global:VDT.sc.icmpBlocked)}
 function global:Get-NetNeighbor{[CmdletBinding()]param($IPAddress) if((Pair 'gw' 'answers' 'answers') -eq 'answers' -and $global:VDT.sc.icmpBlocked){return (New-Object PSObject -Property @{State='Reachable'})}; throw 'no neighbour entry'}
