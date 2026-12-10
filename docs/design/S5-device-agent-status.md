@@ -99,3 +99,14 @@ A candidate measurement through the application resolver path (`tools/dns-measur
 
 ## K. DNS measurement merged (2026-12-10)
 Shared core now measures DNS by old path + application path (`getaddrinfo`), keeps `observed_recovery` and `repair_verified` apart and downgrades unverified success to `inconclusive`. Result contract unchanged (no `dns_resolve_app`). Device agent rebuilt (`--check` OK). S5 remains OPEN: TPM (W4-5 Blocked), WDAC/EDR/domain (W8-3 Not Tested), Authenticode, production keys, OWNER_CONFIRMED, scheduler trigger, real VM with Snapshot. See proposal §8 and test plan §15.
+
+## L. Completion pass (2026-12-10): what was done, what only the owner can do
+| Item | Status | Evidence / what remains |
+|---|---|---|
+| Authenticode (signing path) | DONE for the code path; owner key still needed | `Sign-VeloDesk.ps1 -IncludeAgent` now signs COPIES of Endpoint Agent + Device Agent + Launcher + Installer (sources untouched). Hosted `windows-2025`, workflow `s5-windows-authenticode`, throwaway certificates: AS-1..AS-8 PASS (signed agent runs under AllSigned; unsigned, one-character-tampered and untrusted-publisher copies are refused). NOT proven: real CA chain/timestamp, hardware token, EDR/WDAC. Owner: provide the real certificate (`-Release -Thumbprint`), publish the thumbprint. |
+| Scheduler trigger | Adapter DONE (off by default); real trigger needs the deployment | `lib/platform/reconcile-trigger.mjs` + `tests/s5-reconcile-trigger.test.mjs` (T1..T6, simulated): disabled unless `VD_RECONCILE_ENABLED=1` AND a platform provider is injected; contained errors; no double run. Deliberately NOT placed in `netlify/functions` (nothing is deployed). Remaining: the real platform deployment (store, tenant list, keys) and a scheduled function that calls `createReconcileTrigger({env, getScheduler}).handle()`. |
+| OWNER_CONFIRMED | NOT changed: no owner decision was given | `docs/owner-decisions/fix-confirmations.json` (empty) + guard `tests/s5-owner-confirmation.test.mjs`: a fix may enter `OWNER_CONFIRMED` only with a complete owner record. Only `dns` has real-Windows evidence; audio/update/printer have none on Windows; network/sfc/slow/explorer are `human` and can never execute. |
+| TPM (W4-5) | Tool ready, not run | `Test-Tpm-Owner.ps1`. Blocked: no TPM on hosted runners. |
+| WDAC / AppLocker / EDR / domain (W8-3) | Tool ready, not run | `tools/win-vm-test/Test-Policy-Owner.ps1`: READ-ONLY inventory + harmless `self-test` probes (as-is, Bypass requested, signed copy); it never prints PASS, the owner records the verdict. |
+| Real VM with Snapshot | Owner | Run the two owner scripts there. |
+S5 is NOT closed.

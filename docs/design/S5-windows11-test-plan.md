@@ -179,3 +179,8 @@ Workflow `s5-windows-dns-measure` (hosted `windows-2025`, real Windows DNS clien
 - Hosted `windows-2025`, `s5-windows-p4567`: W7-1b PASS (NXDOMAIN kept → failed, not success); W7-1d PASS (default settings, self-healing fault → inconclusive, `observed_recovery=True repair_verified=False`); W7-1c PASS (negative-cache lifetime extended by policy; independent before 0/3 → flush → independent after 3/3; `repair_verified=True`, persistence 5 probes/20 s). `windows11-validation` and `s5-windows`: success.
 - Harness fix: W7-5 had failed with `rate_limited` because the order service limits automatic orders to 3 per device/fix/day; the TEST platform now raises it (`opts`), production default unchanged.
 - Not covered: VPN, split-DNS, DoH, IPv6, real device, real resolver outages. CI success is not a security certificate.
+
+## 16. Authenticode of the Device Agent family on hosted Windows (2026-12-10)
+`s5-windows-authenticode` (throwaway root+leaf, root with Code Signing EKU, trusted only inside the run and removed): AS-1 signing exit 0; AS-2 sources byte-identical; AS-3 four copies Valid; AS-4 signed agent executes under `-ExecutionPolicy AllSigned`; AS-5 unsigned refused; AS-6 one-character tamper refused (HashMismatch); AS-7 publisher not in TrustedPublisher refused non-interactively; AS-8 signed launcher not blocked. Finding while building it: `New-SelfSignedCertificate` gives a root a default Server/Client-Auth EKU, which makes the chain "not valid for the requested usage" (status UnknownError) for code signing. Limits: not a real CA chain, no timestamp, no EDR/WDAC.
+## 17. Owner scripts (not run, no claim)
+`Test-Tpm-Owner.ps1` (W4-5) and `Test-Policy-Owner.ps1` (W8-3) are prepared. Results stay Blocked / Not Tested until the owner runs them.
