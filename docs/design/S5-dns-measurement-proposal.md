@@ -43,3 +43,22 @@ Linux logic tests: `S5-DM1..DM4` (classification, verdict matrix incl. network-o
 - Cost: +3 concurrent name resolutions per measurement, deadline 8 s instead of the existing per-name behaviour; one extra measurement at the start of a `dns` run.
 ## 7. Rollback
 The change is additive: remove the two new functions and the `dns_resolve_app` entry, rebuild the device agent, and the previous behaviour returns. The old measurement is never removed.
+
+## 8. STATUS: APPLIED with owner conditions (2026-12-10)
+Approved by the owner on 2026-12-09 20:09 as a *conditional* merge. Conditions and how they were met:
+1. `Get-VdDnsCount` is unchanged; new functions `Get-VdAppResolveSet`, `Get-VdDnsAppCount`, `Get-VdDnsPair`, `Get-VdDnsPersistence`, `Get-VdDnsAfter`, `Get-VdDnsGate` were added (shared core, then `node tools/build-device-agent.mjs`).
+2. Both measurements are kept: contract value = MIN(old path, app path). If the app path cannot be measured, the old value is used and the run can never reach `repair_verified`.
+3. Endpoint scenarios simulate `System.Net.Dns` (4th harness substitution `Mock-AppResolveSet`, scenarios S50–S55, tests SC-DNS-1..5); the old AST probe is extended, not replaced.
+4. `s5-windows-p4567` (W7-1b, W7-1c, new W7-1d), `windows11-validation`, `s5-windows` re-run.
+5. Recovery after waiting is not treated as proof that the flush caused it.
+6. Two separate facts are logged: `observed_recovery` (fault seen before; all after-runs resolve) and `repair_verified` (observed_recovery AND app path measured AND fault persisted over 5 probes ≥ 20 s before the repair). A `success` without `repair_verified` is downgraded to `inconclusive` (the server accepts a worse-than-evidence status; it never accepts a rosier one).
+7. Result Schema: NOT changed. No `dns_resolve_app` entry, result-v3/v4 untouched; the evidence is only a console line (endpoint) / `dns_evidence:` log line (device agent).
+
+### Limits (must stay documented)
+- Negative cache: the default Windows entry lives ≈ 4 s, so on default settings a stale-negative-cache fault heals by itself and the agent reports `inconclusive` (W7-1d). Only when the lifetime is extended (policy / registry, Dnscache restart) does a persistent fault exist; W7-1c used that setup. Measured on a hosted runner with a fake DNS server only.
+- Temporal association, not causality: nothing proves the flush caused the recovery.
+- `getaddrinfo` cannot separate NXDOMAIN from a DNS outage.
+- VPN, split-DNS (NRPT), DoH: not tested; results may differ (name-specific resolvers, encrypted transport bypassing the local fault).
+- IPv6: not tested (the probe asks the application path for whatever families the system returns).
+- `network` mode unchanged. A `dns` run now takes ≈ +20 s (persistence dwell, only when a fault is seen) and ≈ +4 s (after-runs).
+- Guard tests changed with approval: S5-DM4 core hash pin; S5-I7 "endpoint agent unmodified via git diff" replaced by a byte pin of the approved agent plus an unchanged-old-Agent check.
