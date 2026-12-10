@@ -1,4 +1,14 @@
-# S5 final closure review (2026-12-10) — DECISION: **NOT CLOSED**
+# S5 final closure review (2026-12-10)
+**STATUS: CLOSED BY EXPLICIT OWNER DECISION (2026-12-10 23:50, Samer Gharbi) — with waived conditions, NOT production-ready.** See §0. The evidence review below (written before the decision) found the engineering state NOT CLOSED by the closure rules; it is kept unchanged.
+
+## 0. Owner closure decision
+The owner instructed: close S5, accepting it. Recorded as an owner risk acceptance, not as passed evidence:
+- WAIVED by the owner (never executed, therefore NOT Passed): W4-5 TPM; W8-3 WDAC/AppLocker/EDR/domain; the owner-session script run on Windows; per-fix OWNER_CONFIRMED decisions; formal acceptance of R-14, R-16, R-17 (accepted by this decision).
+- OWNER_CONFIRMED stays EMPTY: no per-fix decision was given, so nothing is enabled to execute (fail-closed, guard tests S5-OC1..3).
+- Claude Security scan: requested, NOT run (the Workflow tool is unavailable in this session). No security-scan evidence exists for S5; the scan remains a recommended step before Production.
+- "Production-ready" is NOT claimed and is not true: every item under 'Required before Production' in `S5-closure-plan.md` stays open (real Authenticode certificate, production keys, platform deployment and trigger activation, key attestation, AI provider/DPA, Service Desk, lockfile, Windows evidence for audio/update/printer, fleet audit/EDR). CI billing is also blocking hosted Windows runs.
+- S5 is not reopened without a new proven defect or an explicit owner decision. S6 not started; no merge to main; no deploy.
+
 Reason: the mandatory closure conditions below need the owner's machine or the owner's decisions, and none of that evidence exists yet. Nothing unexecuted is counted as passed. Classification of items is unchanged from `S5-closure-plan.md` (not re-classified by Claude).
 
 ## 1. Mandatory conditions still open (and the single action for each)
