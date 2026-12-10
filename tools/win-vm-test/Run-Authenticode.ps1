@@ -12,9 +12,9 @@ function RunScript($path,$extra){ # AllSigned in a child process, non-interactiv
   $ErrorActionPreference='Continue'; $o=& $ps -NoProfile -NonInteractive -ExecutionPolicy AllSigned -File $path @extra 2>&1 | Out-String; return @{code=$LASTEXITCODE;out=$o} }
 $src=@('agent\endpoint\VeloDesk-EndpointAgent.ps1','agent\device\VeloDesk-DeviceAgent.ps1','agent\device\VeloDesk-DeviceLauncher.ps1','agent\device\Install-VeloDeskDeviceAgent.ps1')
 $before=@{}; foreach($r in $src){ $before[$r]=(Get-FileHash (Join-Path $Repo $r) -Algorithm SHA256).Hash }
-$root=New-SelfSignedCertificate -Subject 'CN=VD Authenticode Root' -KeyUsage CertSign,CRLSign -TextExtension @('2.5.29.19={text}CA=true') -CertStoreLocation Cert:\CurrentUser\My -NotAfter (Get-Date).AddDays(3)
+$root=New-SelfSignedCertificate -Subject 'CN=VD Authenticode Root' -KeyUsage CertSign,CRLSign -TextExtension @('2.5.29.19={text}CA=true','2.5.29.37={text}1.3.6.1.5.5.7.3.3') -CertStoreLocation Cert:\CurrentUser\My -NotAfter (Get-Date).AddDays(3)
 $leaf=New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=VD Authenticode Owner' -Signer $root -CertStoreLocation Cert:\CurrentUser\My -NotAfter (Get-Date).AddDays(40)
-$rogueRoot=New-SelfSignedCertificate -Subject 'CN=VD Rogue Root' -KeyUsage CertSign,CRLSign -TextExtension @('2.5.29.19={text}CA=true') -CertStoreLocation Cert:\CurrentUser\My -NotAfter (Get-Date).AddDays(3)
+$rogueRoot=New-SelfSignedCertificate -Subject 'CN=VD Rogue Root' -KeyUsage CertSign,CRLSign -TextExtension @('2.5.29.19={text}CA=true','2.5.29.37={text}1.3.6.1.5.5.7.3.3') -CertStoreLocation Cert:\CurrentUser\My -NotAfter (Get-Date).AddDays(3)
 $rogue=New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=VD Rogue Publisher' -Signer $rogueRoot -CertStoreLocation Cert:\CurrentUser\My -NotAfter (Get-Date).AddDays(40)
 $cer=Join-Path $Evidence 'root.cer'; Export-Certificate -Cert $root -FilePath $cer | Out-Null; $lcer=Join-Path $Evidence 'leaf.cer'; Export-Certificate -Cert $leaf -FilePath $lcer | Out-Null
 $rcer=Join-Path $Evidence 'rogue-root.cer'; Export-Certificate -Cert $rogueRoot -FilePath $rcer | Out-Null
