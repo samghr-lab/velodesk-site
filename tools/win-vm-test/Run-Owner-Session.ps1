@@ -20,7 +20,7 @@ try{ $t=Get-Tpm; S ("TPM: present={0} ready={1} (W4-5 needs both)" -f $t.TpmPres
 & (Join-Path $Repo 'tools\win-vm-test\New-TestPki.ps1') -OutDir $pki | Out-Null
 node (Join-Path $Repo 'tools\win-vm-test\make-test-config.mjs') $cfg | Out-Null
 $r=& (Join-Path $Repo 'tools\win-vm-test\Test-Tpm-Owner.ps1') -Inputs (Join-Path $cfg 'inputs.json') -Pki $pki -Evidence (Join-Path $ev 'w4-5-tpm') 2>&1 | Out-String
-S ('W4-5 OBSERVED: ' + ($r.Trim() -split "`r?`n" | Select-Object -Last 3) -join ' | ')
+S ('W4-5 OBSERVED: ' + ((($r.Trim() -split "`r?`n") | Select-Object -Last 3) -join ' | '))
 # 2) W8-3
 $args2=@{AgentPath=$agent;Evidence=(Join-Path $ev 'w8-3-policy')}; if($SignedAgentPath){ $args2.SignedAgentPath=$SignedAgentPath }
 $r2=& (Join-Path $Repo 'tools\win-vm-test\Test-Policy-Owner.ps1') @args2 2>&1 | Out-String; S $r2.Trim()
