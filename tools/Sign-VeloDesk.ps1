@@ -101,16 +101,18 @@ if($Release){
 }
 Export-Certificate -Cert $cert -FilePath (Join-Path $root "public\assets\VeloDesk-IT-signing.cer") -Force | Out-Null
 
+$agentCopies=@()
 if($IncludeAgent){
-  $src = Join-Path $root "agent\endpoint\VeloDesk-EndpointAgent.ps1"
-  if(-not (Test-Path $src)){ Write-Host "Refused: the Endpoint Agent source is missing. Nothing was signed." -ForegroundColor Red; exit 2 }
-  $dst = Join-Path $root "dist\agent"; New-Item -ItemType Directory -Force -Path $dst | Out-Null
-  $copy = Join-Path $dst "VeloDesk-EndpointAgent.ps1"; Copy-Item -LiteralPath $src -Destination $copy -Force
-  $agentCopy = $copy   # the copy is signed; agent\endpoint\ stays byte-identical to the generator's output
+  # Endpoint Agent + the Device Agent family (agent, launcher, installer). Only COPIES in dist\agent\ are signed: the sources stay byte-identical (the generated core block is drift-checked).
+  $dst = Join-Path $root "dist\agent"
+  $srcs = @("agent\endpoint\VeloDesk-EndpointAgent.ps1","agent\device\VeloDesk-DeviceAgent.ps1","agent\device\VeloDesk-DeviceLauncher.ps1","agent\device\Install-VeloDeskDeviceAgent.ps1")
+  foreach($rel in $srcs){ if(-not (Test-Path (Join-Path $root $rel))){ Write-Host "Refused: $rel is missing. Nothing was signed." -ForegroundColor Red; exit 2 } }
+  New-Item -ItemType Directory -Force -Path $dst | Out-Null
+  foreach($rel in $srcs){ $copy = Join-Path $dst (Split-Path $rel -Leaf); Copy-Item -LiteralPath (Join-Path $root $rel) -Destination $copy -Force; $agentCopies += $copy }
 }
 
 $bad = 0
-foreach ($f in (@($files) + $(if($agentCopy){$agentCopy}))) {
+foreach ($f in (@($files) + $agentCopies)) {
   # Authenticode signing needs a consistent encoding: re-save as UTF-8 with BOM first.
   $txt = [IO.File]::ReadAllText($f)
   $txt = $txt -replace "(?s)\r?\n# SIG # Begin signature block.*$", ""
@@ -125,6 +127,6 @@ if($bad -gt 0){ Write-Host "$bad file(s) failed verification after signing. Do N
 
 $sums = foreach ($f in $files) { $h = (Get-FileHash $f -Algorithm SHA256).Hash.ToLower(); "$h  $(($f.Substring($root.Length+1)) -replace '\\','/')" }
 $sums | Set-Content (Join-Path $root "public\SHA256SUMS.txt") -Encoding ascii
-if($agentCopy){ $h = (Get-FileHash $agentCopy -Algorithm SHA256).Hash.ToLower(); "$h  VeloDesk-EndpointAgent.ps1" | Set-Content (Join-Path (Split-Path $agentCopy) "SHA256SUMS.txt") -Encoding ascii }
+if($agentCopies.Count){ ($agentCopies | ForEach-Object { (Get-FileHash $_ -Algorithm SHA256).Hash.ToLower() + "  " + (Split-Path $_ -Leaf) }) | Set-Content (Join-Path (Split-Path $agentCopies[0]) "SHA256SUMS.txt") -Encoding ascii }
 Write-Host "`nCertificate thumbprint (publish this on your site): $($cert.Thumbprint)"
 Write-Host "Done. NEXT (sign-then-hash): node tools\seal.mjs   (hashes the FINAL signed files into public\MANIFEST.json; set VD_SIGNING_KEY to also sign it), then node tools\seal.mjs --check. Hashes: public\SHA256SUMS.txt."

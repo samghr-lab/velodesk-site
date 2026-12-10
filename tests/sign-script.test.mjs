@@ -97,7 +97,8 @@ test("SG-05 [source-proven] no secret on the command line, none in the repositor
   const s = fs.readFileSync(SIGN, "utf8");
   assert.doesNotMatch(s, /\[string\]\$Password|\[securestring\]\$Password|-Password\b/i, "no password parameter");
   assert.match(s, /\$env:VD_SIGNING_PFX_PASSWORD/); assert.doesNotMatch(s, /Export-PfxCertificate|Export-Certificate[^\n]*-Type\s+Pfx/i, "the private key is never exported");
-  assert.match(s, /\$agentCopy = \$copy/); assert.match(s, /dist\\agent/); assert.doesNotMatch(s, /Set-AuthenticodeSignature -FilePath \$src/);
+  // S5 (owner request 2026-12-10): -IncludeAgent now signs COPIES of the Endpoint Agent AND the Device Agent family; same guarantee (only dist\agent copies, never the sources)
+  assert.match(s, /\$agentCopies \+= \$copy/); assert.match(s, /VeloDesk-DeviceAgent\.ps1/); assert.match(s, /VeloDesk-DeviceLauncher\.ps1/); assert.match(s, /dist\\agent/); assert.doesNotMatch(s, /Set-AuthenticodeSignature -FilePath \$src/);
   assert.match(s, /Test-VdSignedFile \$f \$cert\.Thumbprint/); assert.match(s, /exit 3/);
   const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => e.isDirectory() ? (["node_modules", ".git"].includes(e.name) ? [] : walk(path.join(d, e.name))) : [path.join(d, e.name)]);
   const files = walk(ROOT); assert.ok(files.length > 100, "non-vacuity");

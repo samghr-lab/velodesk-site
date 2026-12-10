@@ -1,0 +1,43 @@
+# Authenticode evidence for the Device Agent family on a hosted Windows runner (TEST ONLY): throwaway certificates, removed afterwards. Not a CA chain, not EDR/WDAC, no owner key.
+# windows-2025 = Windows Server 2025 (x64) ONLY (owner CI policy). Hosted runners are NOT owner VMs: no snapshot, no TPM. No secrets, no deployment, no production keys.
+name: s5-windows-authenticode
+on:
+  workflow_dispatch:
+  push:
+    branches: [ci/windows-first-run]
+    paths: ["tools/Sign-VeloDesk.ps1","tools/win-vm-test/Run-Authenticode.ps1","agent/device/**","agent/endpoint/VeloDesk-EndpointAgent.ps1",".github/workflows/s5-windows-authenticode.yml"]
+permissions:
+  contents: read
+jobs:
+  s5-authenticode:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: package.json
+      - name: Environment facts
+        shell: powershell
+        run: |
+          $PSVersionTable | Out-String
+          (Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,BuildNumber,OSArchitecture | Format-List | Out-String)
+          try { Get-Tpm | Out-String } catch { 'Get-Tpm unavailable' }
+      - name: Authenticode evidence
+        shell: powershell
+        run: |
+          .\tools\win-vm-test\Run-Authenticode.ps1 -Repo "$env:GITHUB_WORKSPACE" -Evidence "$env:RUNNER_TEMP\vd\ev-as"
+      - name: Show results
+        if: always()
+        shell: powershell
+        run: Get-Content "$env:RUNNER_TEMP\vd\ev-as\results.json" -ErrorAction SilentlyContinue
+      - uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3
+        if: always()
+        with:
+          name: s5-authenticode-evidence-windows-2025
+          path: ${{ runner.temp }}/vd/ev-as
+          retention-days: 14
