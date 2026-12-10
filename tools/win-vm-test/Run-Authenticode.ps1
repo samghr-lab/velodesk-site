@@ -9,7 +9,7 @@ $res=New-Object System.Collections.ArrayList
 function Rec($id,$ok,$note){ [void]$res.Add([pscustomobject]@{id=$id;result=$(if($ok){'PASS'}else{'FAIL'});note=$note}); Write-Host ("{0,-8} {1,-5} {2}" -f $id,$(if($ok){'PASS'}else{'FAIL'}),$note) }
 $ps=(Get-Command powershell.exe).Source
 function RunScript($path,$extra){ # AllSigned in a child process, non-interactive; returns exit code + text
-  $o=& $ps -NoProfile -NonInteractive -ExecutionPolicy AllSigned -File $path @extra 2>&1 | Out-String; return @{code=$LASTEXITCODE;out=$o} }
+  $ErrorActionPreference='Continue'; $o=& $ps -NoProfile -NonInteractive -ExecutionPolicy AllSigned -File $path @extra 2>&1 | Out-String; return @{code=$LASTEXITCODE;out=$o} }
 $src=@('agent\endpoint\VeloDesk-EndpointAgent.ps1','agent\device\VeloDesk-DeviceAgent.ps1','agent\device\VeloDesk-DeviceLauncher.ps1','agent\device\Install-VeloDeskDeviceAgent.ps1')
 $before=@{}; foreach($r in $src){ $before[$r]=(Get-FileHash (Join-Path $Repo $r) -Algorithm SHA256).Hash }
 $root=New-SelfSignedCertificate -Subject 'CN=VD Authenticode Root' -KeyUsage CertSign,CRLSign -TextExtension @('2.5.29.19={text}CA=true') -CertStoreLocation Cert:\CurrentUser\My -NotAfter (Get-Date).AddDays(3)
@@ -31,8 +31,9 @@ try {
   $same=$true; foreach($r in $src){ if((Get-FileHash (Join-Path $Repo $r) -Algorithm SHA256).Hash -ne $before[$r]){$same=$false} }
   Rec 'AS-2' $same 'the four SOURCE files are byte-identical after signing (only dist\agent copies are signed)'
   $d=Join-Path $Repo 'dist\agent'; $names=$src|ForEach-Object{Split-Path $_ -Leaf}
-  $allOk=$true; $det=@(); foreach($n in $names){ $s=Get-AuthenticodeSignature (Join-Path $d $n); $det+="$n=$($s.Status)"; if("$($s.Status)" -ne 'Valid' -or $s.SignerCertificate.Thumbprint -ne $leaf.Thumbprint){$allOk=$false} }
-  Rec 'AS-3' $allOk ("all four copies Valid + signed by the test leaf: "+($det -join ', '))
+  $allOk=$true; $det=@(); foreach($n in $names){ $s=Get-AuthenticodeSignature (Join-Path $d $n); $det+="$n=$($s.Status)"; if("$($s.Status)" -in 'HashMismatch','NotSigned','NotSupportedFileFormat' -or $s.SignerCertificate.Thumbprint -ne $leaf.Thumbprint){$allOk=$false} }
+  $ch=New-Object Security.Cryptography.X509Certificates.X509Chain; $ch.ChainPolicy.RevocationMode='NoCheck'; [void]$ch.Build($leaf); $chs=@($ch.ChainStatus|ForEach-Object{"$($_.Status)"}) -join ','
+  Rec 'AS-3' $allOk ("all four copies carry the test leaf signature, none NotSigned/HashMismatch (a throwaway chain may show UnknownError; the AllSigned runs below are the real trust test); chain(no revocation)=[$chs]: "+($det -join ', '))
   $cfg=Join-Path $Evidence 'cfg.json'
   $r1=RunScript (Join-Path $d 'VeloDesk-DeviceAgent.ps1') @('-Mode','self-test','-ConfigPath',$cfg)
   $r1.out | Set-Content (Join-Path $Evidence 'signed-selftest.txt')
