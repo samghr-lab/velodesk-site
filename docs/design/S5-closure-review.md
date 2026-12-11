@@ -52,3 +52,12 @@ Claude Security could not run (Workflow tool unavailable). Instead an independen
 | 3 | Platform outage ≥4 min after an update triggers rollback to the previous agent and the floor then refuses re-applying that release. | Low | Not changed (changes the tested health-gate behaviour). Production requirement: count only runs that reached the platform. |
 Below the bar (noted): enroll body has no explicit size cap (rate limited, platform caps requests); nonce purge has no caller; login error codes allow tenant-ID enumeration; cancelling a claimed order does not recall a delivered request (valid ≤15 min).
 Security statement: this is a code-reading review, not a certificate. A real Claude Security scan, dependency scanning and a Windows run of the fixed installer remain recommended before Production.
+
+## 8. Free scanners (2026-12-11), run in the Claude session
+| Tool | Result |
+|---|---|
+| detect-secrets (used instead of gitleaks) | 116 candidates in 35 files, all triaged as false positives: SHA-256 values (MANIFEST.json, logs), variable names (`password` in login/register/reset code), UI strings, a `-----BEGIN PRIVATE KEY-----` header-only placeholder in a test harness and in `tests/key-acl.test.mjs`, a test-only dummy PFX password. No private key body, no `.pem/.pfx/.key/.env` file tracked. Limit: pattern/entropy scan of the CURRENT tree, not of git history. |
+| Semgrep | NOT RUN: it downloads its rules from semgrep.dev, which this session's network blocks. |
+| gitleaks | NOT RUN: its release download from GitHub is blocked here (403). |
+| npm audit | NOT RUN: it needs a lockfile (none in the repo) and the npm registry, unreachable here. Only one runtime dependency exists (`@netlify/blobs ^8.1.0`). |
+Owner actions (free, unaffected by the Actions billing problem): enable Dependabot alerts and Secret scanning + push protection in the repository's Security settings; run `npm install --package-lock-only` and commit the lockfile; run Semgrep (`semgrep scan --config p/javascript`) and gitleaks (`gitleaks detect`) on your own machine or any network that allows their downloads.
