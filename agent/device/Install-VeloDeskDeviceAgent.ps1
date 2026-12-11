@@ -48,6 +48,26 @@ function Test-VdAclSafe($Entries,[bool]$Protected=$true,[string]$OwnerSid=''){
  if($OwnerSid -and ($AllowedAclSids -cnotcontains $OwnerSid)){return "unexpected_owner:$OwnerSid"}
  return $null
 }
+# PARENT chain (security review 2026-12-11): locking only the leaf is not enough when a parent below ProgramData/Program Files was created by a standard user (they own it, can grant themselves DELETE_CHILD, rename the leaf away and plant their own). Every ancestor strictly BELOW a safe root must be owned by SYSTEM/Administrators/TrustedInstaller and carry no write-class ACE for anyone else; a missing ancestor is created and locked by us.
+$VdWriteMask=(0x2 -bor 0x4 -bor 0x10 -bor 0x40 -bor 0x100 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x10000000 -bor 0x40000000)   # WriteData/AppendData/WriteEA/DeleteChild/WriteAttr/Delete/WriteDAC/WriteOwner/GenericAll/GenericWrite
+function Get-VdParentChain([string]$Dir,$Roots=$null){   # ancestors of $Dir strictly below the nearest safe root, TOP-DOWN (never the root itself, never $Dir)
+ if($null -eq $Roots){$Roots=Get-VdSafeRoots}; $chain=@(); $p=$Dir.TrimEnd('\'); 
+ while($true){ $k=$p.LastIndexOf('\'); if($k -lt 3){break}; $p=$p.Substring(0,$k); $pp=$p+'\'; $isRoot=$false; foreach($r in @($Roots)){ if($pp -ieq (([string]$r).TrimEnd('\')+'\')){$isRoot=$true} }; if($isRoot){break}; $chain=,$p+$chain }   # string split on purpose: platform independent and testable
+ return @($chain)
+}
+function Test-VdParentRows($Rows,[string]$OwnerSid){   # $Rows: @{sid; rights(int); type='Allow'|'Deny'}; returns $null if trusted, else a reason
+ if($OwnerSid -and ($AllowedAclSids -cnotcontains $OwnerSid)){return "parent_unexpected_owner:$OwnerSid"}
+ foreach($r in @($Rows)){ if([string]$r.type -ne 'Allow'){continue}; if($AllowedAclSids -cnotcontains [string]$r.sid){ if(([int64]$r.rights -band $VdWriteMask) -ne 0){return "parent_foreign_write_access:$($r.sid)"} } }
+ return $null
+}
+function Assert-VdParentsTrusted([string]$Dir){
+ foreach($a in @(Get-VdParentChain $Dir)){
+  if(-not (Test-Path -LiteralPath $a)){ Set-VdLockedAcl $a; continue }                       # we create it, so we own and lock it
+  $i=Get-Item -LiteralPath $a -Force; if(($i.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw "reparse point in parent chain: $a"}
+  $acl=Get-Acl -LiteralPath $a; $rows=@(); foreach($r in $acl.Access){ $rows+=@{sid=$r.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value;rights=[int64]([int]$r.FileSystemRights);type="$($r.AccessControlType)"} }
+  $bad=Test-VdParentRows $rows ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value); if($bad){throw "untrusted parent directory $a`: $bad (remove it as an administrator or fix its ACL, then run the installer again)"}
+ }
+}
 function Get-VdSourceVersion([byte[]]$Bytes){ $m=[regex]::Match((New-Object System.Text.UTF8Encoding($false)).GetString($Bytes),'(?m)^\$AgentVersion\s*=\s*(\d{1,9})\s*$'); if($m.Success){return [int]$m.Groups[1].Value}; return -1 }
 # never install an agent older than the highest version this machine ever ran (the Agent's own version floor) or than the one installed now
 function Test-VdVersionAllowed([int]$SourceVersion,[int]$Floor,[int]$Installed){
@@ -138,6 +158,7 @@ $launcherSrc=Join-Path $PSScriptRoot 'VeloDesk-DeviceLauncher.ps1'; if(-not (Tes
 $preTasks=@(); foreach($n in @($TaskName,($TaskName+' Update'))){ if(Get-ScheduledTask -TaskName $n -ErrorAction SilentlyContinue){$preTasks+=$n} }   # tasks of an earlier working install must survive a failed upgrade
 $ps="$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"; $tokenFile=$plan.dataDir.TrimEnd('\')+'\enroll.token'; $bak=$plan.installDir.TrimEnd('\')+'\.install-backup'; $hadAgent=Test-Path -LiteralPath $plan.agentPath; $hadLauncher=Test-Path -LiteralPath $plan.launcherPath; $hadCfg=Test-Path -LiteralPath $plan.configPath
 try{
+ Assert-VdParentsTrusted $plan.installDir; Assert-VdParentsTrusted $plan.dataDir          # parents first: a leaf lock is worthless under a parent the user controls
  Set-VdLockedAcl $plan.installDir; Set-VdLockedAcl $plan.dataDir          # ACL first, files after: there is never a window where the files are writable by others
  New-Item -ItemType Directory -Force -Path $bak | Out-Null   # rollback copy of what is installed now (inside the locked directory)
  if($hadAgent){ Copy-Item -LiteralPath $plan.agentPath -Destination ($bak+'\agent.ps1') -Force }; if($hadLauncher){ Copy-Item -LiteralPath $plan.launcherPath -Destination ($bak+'\launcher.ps1') -Force }; if($hadCfg){ Copy-Item -LiteralPath $plan.configPath -Destination ($bak+'\agent.json') -Force }
