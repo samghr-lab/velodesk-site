@@ -1,0 +1,47 @@
+# Free static scanners (manual only; NOT run yet: GitHub Actions billing blocks all jobs). windows-2025 only. No secrets, no deployment, read-only.
+# Deviation from the owner CI policy, stated openly: pip packages are NOT cached because no verified full-SHA for a cache/setup-python action was available when this file was written; add one when you pin it yourself.
+name: s5-static-scan
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  scan:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: PSScriptAnalyzer (PowerShell security + correctness; the agents are PowerShell)
+        shell: powershell
+        run: |
+          Install-Module PSScriptAnalyzer -Scope CurrentUser -Force
+          $r = Invoke-ScriptAnalyzer -Path agent,tools -Recurse -Severity Error,Warning -ExcludeRule PSAvoidUsingWriteHost
+          $r | Group-Object RuleName | Sort-Object Count -Descending | Select-Object Count,Name | Format-Table -AutoSize | Out-String -Width 200
+          $r | Where-Object { $_.RuleName -match 'InvokeExpression|PlainText|Password|Credential|SecureString|BrokenHash|UsingUsernameAndPassword' } | Select-Object RuleName,ScriptName,Line | Format-Table -AutoSize | Out-String -Width 200
+          $r | ConvertTo-Json -Depth 3 | Set-Content psa.json
+      - name: Semgrep (JavaScript + secrets rules)
+        shell: powershell
+        continue-on-error: true
+        run: |
+          python -m pip install --quiet semgrep
+          semgrep scan --config p/javascript --config p/secrets --metrics=off --json -o semgrep.json lib netlify public/fix agent
+          python -c "import json;d=json.load(open('semgrep.json'));print('semgrep findings:',len(d['results']));[print(r['extra']['severity'],r['check_id'],r['path'],r['start']['line']) for r in d['results'][:60]]"
+      - name: Secrets in the whole git history (detect-secrets is a pattern scan; run gitleaks locally for history)
+        shell: powershell
+        continue-on-error: true
+        run: |
+          python -m pip install --quiet detect-secrets
+          detect-secrets scan --all-files --exclude-files "node_modules|\.git/" | Set-Content ds.json
+          python -c "import json;d=json.load(open('ds.json'))['results'];print('candidates:',sum(len(v) for v in d.values()),'files:',len(d))"
+      - uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3
+        if: always()
+        with:
+          name: s5-static-scan
+          path: |
+            psa.json
+            semgrep.json
+            ds.json
+          if-no-files-found: ignore
