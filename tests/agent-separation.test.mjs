@@ -15,7 +15,7 @@ const ALLOW_ALL_FOR_TESTS = async () => ({ ok: true });
 const dir = new URL("../lib/business/", import.meta.url), src = (f) => readFileSync(new URL(f, dir), "utf8");
 const strip = (s) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
 const imports = (f) => [...strip(src(f)).matchAll(/(?:from|import)\s*\(?\s*["']([^"']+)["']/g)].map((m) => m[1]);
-const SD = ["servicedesk-adapter.mjs", "servicedesk-model.mjs", "attestation.mjs", "offboarding.mjs"], AGENT = ["policy.mjs", "agent-permit-contract.mjs", "lifecycle.mjs", "ai-gateway.mjs", "ai-triage.mjs"], SHARED = ["fix-registry.mjs", "ids.mjs", "ticket.mjs", "priority-map.mjs", "redact.mjs"];
+const SD = ["servicedesk-adapter.mjs", "servicedesk-model.mjs", "attestation.mjs", "offboarding.mjs"], AGENT = ["policy.mjs", "agent-permit-contract.mjs", "lifecycle.mjs", "ai-gateway.mjs", "ai-triage.mjs", "escalation.mjs"], SHARED = ["fix-registry.mjs", "ids.mjs", "ticket.mjs", "priority-map.mjs", "redact.mjs", "l1l2.mjs"];
 
 test("every business module is classified into exactly one track (a new module must be classified here on purpose)", () => {
   assert.deepEqual(readdirSync(dir).filter((f) => f.endsWith(".mjs") && ![...SD, ...AGENT, ...SHARED].includes(f)), []);
@@ -35,7 +35,7 @@ test("provenance: only agent-permit-contract.mjs calls issueApproval / issuePerm
   assert.deepEqual(users(/\bissueApproval\(|\bissuePermit\(/), ["agent-permit-contract.mjs"], "policy.mjs defines them; only the contract calls them");
   assert.deepEqual(users(/\.(?:spendAgentApproval|readAgentApproval|requestAgentApproval)\(/), ["agent-permit-contract.mjs"]);
   assert.deepEqual(users(/\bmarkSpent\(/), ["lifecycle.mjs"], "policy.mjs defines it; only the lifecycle calls it, when a run is accepted");
-  assert.deepEqual(users(/\b(?!agentApprovalFor|requiredRolesFor)\w+For\(/), ["agent-permit-contract.mjs", "lifecycle.mjs", "policy.mjs"], "the injectable-classifier variants exist only in the three Agent-track modules");
+  assert.deepEqual(users(/\b(?!agentApprovalFor|requiredRolesFor)\w+For\(/), ["agent-permit-contract.mjs", "escalation.mjs", "lifecycle.mjs", "policy.mjs"], "the injectable-classifier variants exist only in the Agent-track modules (escalation.mjs forwards its `classify` parameter, default agentApproval)");
   // every use inside lib/ passes the registry's own classifier (or forwards its `classify` parameter): production code can never confirm a fix by itself
   for (const f of files) for (const m of strip(src(f)).matchAll(/\b(?!agentApprovalFor|requiredRolesFor)(\w+For)\(\s*(\w+)/g)) assert.ok(["agentApproval", "classify"].includes(m[2]), f + ": " + m[1] + "(" + m[2] + ", ...)");
   for (const f of files) for (const m of strip(src(f)).matchAll(/\bissuePermit\(\{[^}]*\},\s*(\w+)/g)) assert.ok(["agentApproval", "classify"].includes(m[1]), f);
