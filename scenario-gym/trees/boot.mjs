@@ -14,6 +14,7 @@ export default { name: "boot", version: "v1", source: "decision-tree-boot-v1.md"
     { id: "BT-2.8", ref: "طبقة 2 · 8", layer: 2, entries: ["ج"], when: { auto_repair_loop: true, data_secured: true, bitlocker_key_present: true }, cls: "X", actions: ["startup_repair"], approval: "approver" },
     { id: "BT-2.9", ref: "طبقة 2 · 9", layer: 2, entries: ["ج", "د"], when: { broke_after_change: true, safe_mode: "enters", data_secured: true }, cls: "X", actions: ["driver_rollback", "update_uninstall"], approval: "approver" },
     { id: "BT-2.10", ref: "طبقة 2 · 10", layer: 2, entries: ["ج", "د"], when: { restore_point_available: true, data_secured: true }, cls: "X", actions: ["system_restore"], approval: "approver" },
+    { id: "BT-BSOD", ref: "P3a", layer: 2, entries: ["د"], when: { stop_code: "*" }, to: "performance", entry: "هـ" },
     { id: "BT-3.11", ref: "طبقة 3 · 11", layer: 3, entries: ["ج"], when: { bcd_damaged: true, data_secured: true }, cls: "X", actions: ["bcd_rebuild"], approval: "technical" },
     { id: "BT-3.12", ref: "طبقة 3 · 12", layer: 3, entries: ["ج"], when: { reinstall_last_resort: true, data_secured: true }, cls: "X", actions: ["reimage"], approval: "manager" },
     { id: "BT-ESC", ref: "التصعيد", layer: 4, entries: ["أ", "ب"], when: { no_post_known_good_parts: true }, cls: "E", actions: ["escalate:hardware_visit"], evidence: ["all_evidence"] },

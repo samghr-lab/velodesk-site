@@ -17,5 +17,8 @@ export default { name: "email", version: "v1", source: "decision-tree-email-v1.m
     { id: "EM-12", ref: "طبقة 2 · 12", layer: 2, entries: ["ب"], when: { deleted_mail: true }, cls: "X", actions: ["mail_restore_task"], approval: "approver" },
     { id: "EM-13", ref: "طبقة 3 · 13", layer: 3, entries: ["أ"], when: { pst_local_corrupt: true }, cls: "X", actions: ["pst_repair_with_backup"], approval: "approver" },
     { id: "EM-14", ref: "طبقة 3 · 14", layer: 3, entries: ["أ"], after: 2, when: { last_resort_profile: true }, cls: "X", actions: ["outlook_profile_new"], approval: "approver" },
+    { id: "EM-SIG", ref: "P3a", layer: 1, entries: "*", when: { signature_resets: true }, cls: "G", actions: ["signature_save_default"] },
+    { id: "EM-CAL-PERM", ref: "P3a", layer: 1, entries: "*", when: { shared_calendar_not_syncing: true, calendar_permission_revoked: true }, cls: "E", actions: ["escalate:mail_admin"], evidence: ["calendar_owner"] },
+    { id: "EM-CAL", ref: "P3a", layer: 1, entries: "*", when: { shared_calendar_not_syncing: true }, cls: "G", actions: ["shared_calendar_readd"] },
     { id: "EM-D", ref: "مدخل د", layer: 0, entries: ["د"], when: { phone_only: true }, cls: "G", actions: ["mobile_account_readd"] },
   ] };

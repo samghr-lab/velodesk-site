@@ -70,7 +70,7 @@ test("P2-AG1 AUTO_L1 opens ONLY when all four pillars hold; every missing pillar
   assert.equal(evaluateAutoL1("dns", openGate({ card: card({ proofLevel: "classified" }), simulation: true, confirmed: {} })).open, false); assert.equal(evaluateAutoL1("dns", openGate({ simulation: true, matrix: DEFAULT_MATRIX })).open, false); assert.equal(evaluateAutoL1("dns", openGate({ simulation: true, card: card({ impactScope: "server" }) })).open, false);
   assert.equal(evaluateAutoL1("dns", openGate({ proactive: true })).open, false); assert.equal(evaluateAutoL1("dns", openGate({ proactive: true, card: card({ proofLevel: "field_proven" }), matrix: { version: 1, default: "APPROVAL_L2", entries: { "fix:dns": "PROACTIVE_AUTO" } } })).open, true);
   for (const bad of [undefined, null, 5, "x", []]) assert.equal(evaluateAutoL1("dns", bad).open, false); });
-test("P2-RQ1 requirementFor: without a gate nothing changed; with the REAL registry nothing is automatic (OWNER_CONFIRMED is empty); with a cleared fix and an open gate it is auto_l1; a closed gate stays on IT approval", () => {
+test("P2-RQ1 requirementFor: without a gate nothing changed; with the REAL registry nothing is automatic (the registry flag is still false); with a cleared fix and an open gate it is auto_l1; a closed gate stays on IT approval", () => {
   assert.equal(requirementFor(allowAll, "dns", undefined).mode, "require_it_approval"); assert.equal(requirementFor(allowAll, "scan").mode, "not_required");
   assert.equal(requirement("dns", undefined, openGate()).mode, "blocked", "the registry has not cleared dns (owner-only): even a fully open gate cannot open it"); assert.equal(requirementFor(agentApproval, "dns", undefined, openGate()).mode, "blocked");
   const r = requirementFor(allowAll, "dns", undefined, openGate()); assert.equal(r.mode, "auto_l1"); assert.deepEqual(r.autoL1.missing, []);
@@ -79,8 +79,8 @@ test("P2-RQ1 requirementFor: without a gate nothing changed; with the REAL regis
   assert.equal(canRunFor(allowAll, { fixId: "dns", gate: openGate(), companyId: T, ticketId: 7, deviceRef: "PC-1" }).auto, true); assert.equal(canRunFor(allowAll, { fixId: "dns", gate: openGate({ confirmed: {} }), companyId: T, ticketId: 7, deviceRef: "PC-1" }).allowed, false, "closed gate -> still needs a permit");
   assert.equal(canRunFor(agentApproval, { fixId: "dns", gate: openGate(), companyId: T, ticketId: 7, deviceRef: "PC-1" }).allowed, false);
   assert.ok(validatePolicy({ version: 1, fixes: { dns: "not_required" } }).length > 0, "a company policy file still cannot pre-approve or automate a repair"); assert.ok(validatePolicy({ version: 1, fixes: { dns: "auto_l1" } }).length > 0); });
-test("P2-OW1 owner-only files stay untouched and empty: OWNER_CONFIRMED, fix-confirmations.json, the registry's ownerConfirmed flags", () => {
-  assert.deepEqual(Object.keys(OWNER_CONFIRMED), []); const j = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, "..", "docs/owner-decisions/fix-confirmations.json"), "utf8")); assert.deepEqual(j.decisions, {});
+test("P2-OW1 owner decisions are exactly what the owner ordered (P3a): dns ONLY in OWNER_CONFIRMED and fix-confirmations.json; the registry's ownerConfirmed flags are still all false", () => {
+  assert.deepEqual(OWNER_CONFIRMED, { dns: true }); const j = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, "..", "docs/owner-decisions/fix-confirmations.json"), "utf8")); assert.deepEqual(Object.keys(j.decisions), ["dns"]);
   for (const f of IDS) assert.equal(agentApproval(f).allowed, false, f); });
 
 /* ---------- decision 2: CLOSED_TIMEOUT; decision 4: cooldown ---------- */
@@ -102,11 +102,11 @@ test("P2-TO2 an auto-resolved ticket waits for the employee; after the configura
   assert.equal((await desk.confirmResolved(o2.ticketId, { confirmedByEmployee: true })).state, "RESOLVED_AUTO"); clock.t += 10 * 3600_000; assert.deepEqual((await desk.expireUnconfirmed()).moved, [], "a confirmed ticket is never touched"); });
 test("P2-CB1 cooldown is configurable: after a failure the device is cooling down (escalate with cooldown_active), then the automatic line may try again; 0 disables it; the threshold (2/24h) still opens the breaker", async () => {
   const now = 10 * 3600_000, h = (o, at) => ({ at, fixId: "dns", outcome: o });
-  assert.equal(breakerState([h("failed", now - 1000)], { now }).cause, "cooldown"); assert.equal(breakerState([h("failed", now - 11 * 60_000)], { now }).open, false); assert.equal(breakerState([h("failed", now - 1000)], { now, cooldownMs: 0 }).open, false);
+  assert.equal(breakerState([h("failed", now - 1000)], { now }).cause, "cooldown"); assert.equal(breakerState([h("failed", now - 31 * 60_000)], { now }).open, false); assert.equal(breakerState([h("failed", now - 29 * 60_000)], { now }).cause, "cooldown"); assert.equal(breakerState([h("failed", now - 1000)], { now, cooldownMs: 0 }).open, false);
   assert.equal(breakerState([h("failed", now - 3000), h("failed", now - 2000)], { now, cooldownMs: 0 }).cause, "threshold"); assert.equal(breakerState([h("failed", now - 1000), h("success", now - 500)], { now }).open, false);
   const d = decideRemediation({ triage: { fixId: "scan" }, history: [h("failed", now - 1000)], now }); assert.deepEqual([d.action, d.reasons], ["escalate", ["cooldown_active"]]);
   const { desk, clock } = mk(); const t1 = await desk.openRaw({ description: "slow computer", asset: "PC-77" }); await desk.diagnose(t1.ticketId, { triage: { fixId: "dns" } }); await desk.startRemediation(t1.ticketId); await desk.recordOutcome(t1.ticketId, { outcome: "failed" });
-  const t2 = await desk.openRaw({ description: "slow computer", asset: "PC-77" }); assert.ok((await desk.diagnose(t2.ticketId, { triage: { fixId: "dns" } })).decision.reasons.includes("cooldown_active")); clock.t += 11 * 60_000 + 1;
+  const t2 = await desk.openRaw({ description: "slow computer", asset: "PC-77" }); assert.ok((await desk.diagnose(t2.ticketId, { triage: { fixId: "dns" } })).decision.reasons.includes("cooldown_active")); clock.t += 31 * 60_000;
   const t3 = await desk.openRaw({ description: "slow computer", asset: "PC-77" }); assert.equal((await desk.diagnose(t3.ticketId, { triage: { fixId: "dns" } })).decision.action, "auto", "one failure, cooldown over, threshold (2) not reached: the automatic line may try again"); });
 
 /* ---------- decision 3(d): handoff data, TeamViewer, remoteSessions ---------- */

@@ -9,6 +9,7 @@ export default { name: "mobile", version: "v1", source: "decision-tree-mobile-v1
     { id: "MB-5", ref: "طبقة 1 · 5", layer: 1, entries: ["أ"], when: { work_account_stuck: true }, cls: "G", actions: ["account_remove_readd"] },
     { id: "MB-6", ref: "طبقة 1 · 6", layer: 1, entries: ["د"], when: { app_cache_or_space: true }, cls: "G", actions: ["app_cache_reinstall"] },
     { id: "MB-MFA", ref: "فرع الرموز", layer: 1, entries: ["ب"], when: { code_rejected_clock_ok_same_phone: true }, to: "signin", entry: "*" },
+    { id: "MB-PCCLOCK", ref: "P3a", layer: 1, entries: ["ب"], when: { clock_skew_over_policy: true }, to: "signin", entry: "*" },
     { id: "MB-7", ref: "طبقة 2 · 7", layer: 2, entries: ["ج"], when: { noncompliant_device: true }, cls: "G", actions: ["compliance_fix"] },
     { id: "MB-8", ref: "طبقة 2 · 8", layer: 2, entries: ["ج"], when: { intune_enroll_server_error: true }, cls: "E", actions: ["escalate:admin"], evidence: ["screenshot", "error_code"] },
   ] };

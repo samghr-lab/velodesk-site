@@ -4,6 +4,9 @@ export default { name: "printer", version: "v2.2", source: "decision-tree-printe
   leaves: [
     { id: "PR-VIS-GPO", ref: "فرع الرؤية · 2", layer: 0, entries: ["ب"], when: { gpo_published: true }, cls: "G", actions: ["policy_evidence_pack"] },
     { id: "PR-VIS-SRV", ref: "فرع الرؤية · 3", layer: 0, entries: ["ب"], when: { server_refuses_install: true }, cls: "E", actions: ["escalate:manager"] },
+    { id: "PR-DEF-POLICY", ref: "P3a", layer: 0, entries: "*", when: { default_printer_wrong: true, default_forced_by_policy: true }, cls: "E", actions: ["escalate:admin"], evidence: ["policy_name"] },
+    { id: "PR-DEFAULT", ref: "P3a", layer: 0, entries: "*", when: { default_printer_wrong: true }, cls: "X", actions: ["default_printer_set"] },
+    { id: "PR-DUPLEX", ref: "P3a", layer: 0, entries: "*", when: { duplex_option_missing: true }, cls: "X", actions: ["duplex_unit_enable"], approval: "approver" },
     { id: "PR-L1", ref: "جدول · مطفأة/كابل/ورق [66]", layer: 0, entries: ["أ"], when: { printer_off_cable_paper: true }, cls: "G", actions: ["printer_physical_check"] },
     { id: "PR-L2", ref: "جدول · مضيف مشاركة مطفأ", layer: 0, entries: ["أ"], when: { share_host_off: true }, cls: "G", actions: ["wake_share_host"] },
     { id: "PR-L3", ref: "جدول · Spooler محلية [جهاز]", layer: 1, entries: ["أ"], when: { spooler: "stopped", scope: "device" }, needs: ["spooler_four_checks"], cls: "X", actions: ["service_restart:Spooler"] },

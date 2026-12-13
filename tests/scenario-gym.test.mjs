@@ -68,11 +68,11 @@ test("GYM-07 freshness: the last logged gym run matches the current inputs and r
 const allLeaves = Object.entries(TREES).flatMap(([t, tr]) => tr.leaves.map((l) => ({ key: t + ":" + l.id, tree: t, leaf: l })));
 const GENERIC = new Set(["user_confirms", "owner_confirms_generic", "command_ok", "command_succeeded", "executed", "exit_code_0", "done", "success", "ok"]);
 
-test("GYM-08 verification map completeness: every existing leaf is in exactly one of designated / undetermined / not-applicable; no unknown keys; no new leaves", () => {
+test("GYM-08 verification map completeness: every existing leaf is in exactly one of designated / undetermined / not-applicable; no unknown keys; the leaf count is pinned (191 + the P3a leaves)", () => {
   const keys = new Set([...Object.keys(VERIFY), ...Object.keys(UNDETERMINED), ...Object.keys(NOT_APPLICABLE)]);
   for (const { key } of allLeaves) assert.equal([VERIFY, UNDETERMINED, NOT_APPLICABLE].filter((m) => key in m).length, 1, "leaf " + key);
   for (const k of keys) assert.ok(allLeaves.some((x) => x.key === k), "map key without a leaf: " + k);
-  assert.equal(allLeaves.length, 191);
+  assert.equal(allLeaves.length, 239);
 });
 
 test("GYM-09 verification map quality: explicit, leaf-specific, never generic/inherited; escalations verify only ticket evidence; referrals and undetermined carry a reason", () => {

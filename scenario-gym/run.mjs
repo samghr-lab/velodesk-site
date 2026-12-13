@@ -1,11 +1,13 @@
 /* scenario-gym runner — MEASUREMENT ONLY (simulated; no real Windows).
-   usage: node scenario-gym/run.mjs [--tree <name>] [--json] [--log]
+   Ruler v3 (2026-12-13): owners() excludes only the routed (tree, entry) pair and is asked only when class or action is wrong. PASS is unchanged from v2.
+   usage: node scenario-gym/run.mjs [--tree <name>] [--json] [--log] | --ai (simulated adversarial AI, no network, never logged)
    Ruler (v2, tightened 2026-11-18; trees, expected and fixture facts untouched):
      1. ENTRY comes from lib/router.mjs (symptom text vs the trees' own entry descriptions) — the fixture's `entry`/`symptom`
         fields are NOT used for the decision; they are kept only as "fixture hypothesis" to report disagreement.
      2. VERIFY must be the atom the CHOSEN LEAF designates (leaf.verify). A tree-level list, or an engine default, does not count.
      3. If the routed tree fails but ANOTHER tree would pass class+action on the same facts -> status ROUTING (not a tree failure).
    Pass = class AND primary action AND designated verification atom all match the expected columns. */
+import { spawnSync } from "node:child_process";
 import fs from "node:fs"; import path from "node:path"; import crypto from "node:crypto"; import { fileURLToPath } from "node:url";
 import { readScenarios } from "./lib/csv.mjs";
 import { decide } from "./lib/engine.mjs";
@@ -16,7 +18,7 @@ import { EXPECTED } from "./expected.mjs";
 import { VERIFY, UNDETERMINED } from "./verification-map.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-export const RULER = "v2";
+export const RULER = "v3";
 const actionMatches = (exp, d) => !!exp && (exp.endsWith("*") ? d.actions.some((a) => a.startsWith(exp.slice(0, -1))) : d.actions.includes(exp));
 const leafOf = (d) => (d.tree && d.leaf ? TREES[d.tree]?.leaves.find((l) => l.id === d.leaf) : null);
 /* designated verification = the leaf's own explicit atoms: leaf.verify (tree file) || overlay VERIFY[tree:leaf]. Never a tree-level list, never an engine default. */
@@ -34,11 +36,12 @@ export function score(s, d) {
 }
 
 /* would another tree produce a class+action-correct decision on the same facts? (any of its entry letters) */
-export function owners(s, facts, exceptTree) {
+export function owners(s, facts, exceptTree, exceptEntry) {
   const found = [];
   for (const [name, t] of Object.entries(TREES)) {
-    if (name === exceptTree) continue;
+    if (name === exceptTree && exceptEntry === undefined) continue; // no entry given: the whole routed tree is excluded
     for (const letter of [...new Set([...(t.entries || []), "none"])]) {
+      if (name === exceptTree && letter === exceptEntry) continue; // only the (tree, entry) actually routed to is excluded: another entry of the same tree is a routing case too
       const d = decide({ entry: name, symptom: letter, facts }, TREES);
       const sc = score(s, d);
       if (d.source === "leaf" && !d.reason && sc.clsOk && sc.actOk) { found.push({ tree: name, entry: letter, leaf: d.leaf }); break; }
@@ -56,7 +59,7 @@ export function measure() {
     const d = r.tree ? decide({ entry: r.tree, symptom: r.entry, facts }, TREES) : { cls: "E", source: "default", reason: "no_tree", actions: ["escalate:none"], verify: [], trail: [] };
     const sc = score(s, d); const trap = s.coverage === "خارج النطاق";
     const pass = sc.clsOk && sc.actOk && sc.verOk;
-    const own = pass ? [] : owners(s, facts, r.tree);
+    const own = sc.clsOk && sc.actOk ? [] : owners(s, facts, r.tree, r.entry); // a verify-only miss is not a routing problem
     const status = pass ? "PASS" : own.length ? "ROUTING" : sc.reason === "no_tree" ? "NO_TREE" : "FAIL_TREE";
     rows.push({ id: s.id, coverage: s.coverage, trap, expectedPath: s.path, expectedAction: sc.expAct, expectedVerify: sc.expVer,
       routed: { tree: r.tree, entry: r.entry, via: r.via, score: r.score, ambiguousWith: r.ambiguousWith },
@@ -98,7 +101,10 @@ export function inputHashes() {
 export const LOG = path.join(here, "gym_runs.jsonl");
 export function lastLoggedRun() { if (!fs.existsSync(LOG)) return null; const l = fs.readFileSync(LOG, "utf8").trim().split("\n").filter(Boolean); return l.length ? JSON.parse(l[l.length - 1]) : null; }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv.includes("--ai")) {
+  if (process.argv.includes("--log")) { console.error("--ai is never logged"); process.exit(2); }
+  process.exit(spawnSync(process.execPath, [path.join(here, "..", "tools", "gym-ai.mjs")], { stdio: "inherit" }).status ?? 1); // a separate process: this harness never loads lib/business
+} else if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const arg = (k) => { const i = process.argv.indexOf(k); return i < 0 ? null : process.argv[i + 1]; };
   const all = measure(); const treeF = arg("--tree");
   const rows = treeF ? all.filter((x) => x.routed.tree === treeF) : all;

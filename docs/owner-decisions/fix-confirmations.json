@@ -1,4 +1,12 @@
 {
-  "_comment": "S5 D3: per-fix OWNER confirmation. A fix may appear in lib/platform/execution-policy.mjs OWNER_CONFIRMED only if it has an entry here with confirmed:true, decidedBy, decidedAt (ISO date) and a scope note. Written by the OWNER, not by Claude. Empty = nothing executes.",
-  "decisions": {}
+  "_comment": "S5 D3: per-fix OWNER confirmation. A fix may appear in lib/platform/execution-policy.mjs OWNER_CONFIRMED only if it has an entry here with confirmed:true, decidedBy, decidedAt (ISO date) and a scope note. Written by the OWNER, not by Claude. Empty = nothing executes. An entry typed by an assistant on the owner's written instruction must say so in recordedBy.",
+  "decisions": {
+    "dns": {
+      "confirmed": true,
+      "decidedBy": "Samer Gharbi (owner)",
+      "decidedAt": "2026-12-13",
+      "scope": "dns only (clear the resolver cache). Evidence: W7-1c PASS on hosted windows-2025 (s5-windows-p4567, fake DNS, extended negative-cache lifetime). Not a field or non-hosted machine.",
+      "recordedBy": "Claude, on the owner's written instruction in the P3a order; this is a record, not a cryptographic signature"
+    }
+  }
 }
