@@ -22,7 +22,7 @@ async function setup({ confirmed = ALL, opts, gwMode = "approval" } = {}) {
   const strict = async (e) => { if (!flag.ok) throw new Error("down"); return w.chain.append(e); };
   const runStart = createRunStart({ store: w.store, authority: w.authority, devices: w.devices, auditStrict: strict, audit: w.chain.sink, now: w.now });
   const limiter = createLimiter({ store: w.store, now: w.now });
-  const orders = createOrderService({ store: w.store, devices: w.devices, runStart, authority: w.authority, signer: { kid: "x1", privateKeyPem: EXEC.privateKeyPem }, auditStrict: strict, audit: w.chain.sink, limiter, persons: w.persons, now: w.now, confirmed, ...(opts ? { opts } : {}) });
+  const orders = createOrderService({ store: w.store, devices: w.devices, runStart, authority: w.authority, signer: { kid: "x1", privateKeyPem: EXEC.privateKeyPem }, auditStrict: strict, audit: w.chain.sink, limiter, persons: w.persons, now: w.now, autoGate: () => ({ open: true }) /* TEST ONLY: the gate is mandatory (P3b) and these tests exercise the order channel */, confirmed, ...(opts ? { opts } : {}) });
   const ownership = createOwnershipRegistry({ store: w.store, devices: w.devices, persons: w.persons, now: w.now, auditStrict: strict, audit: w.chain.sink });
   assert.equal((await ownership.bind({ tenantId: T, deviceId: w.deviceId, personId: w.P.emp, actorPersonId: w.P.lead1 })).ok, true);
   const cases = new Map(); let n = 0;
