@@ -1,6 +1,15 @@
 /* Shared by every page under /app: language (ar RTL, fr, en), API calls with the session's CSRF token, header, simulation banner. Data is only ever set as text. */
 const LANGS = ["ar", "fr", "en"];
 const T = {
+  su_title: ["طلب تجربة المنصة", "Demander un essai", "Request a trial"], su_company: ["اسم الشركة", "Nom de l'entreprise", "Company name"], su_contact: ["اسم المسؤول", "Nom du responsable", "Your name"], su_email: ["البريد الإلكتروني", "E-mail", "Email"], su_login: ["اسم الدخول المطلوب (أحرف لاتينية)", "Identifiant souhaité (lettres latines)", "Desired login name (latin letters)"],
+  su_send: ["إرسال الطلب", "Envoyer la demande", "Send request"], su_saved: ["احفظ رمز المتابعة؛ لا يظهر مرة أخرى:", "Conservez ce code de suivi ; il ne sera plus affiché :", "Keep this status code; it is not shown again:"], su_check: ["متابعة الطلب", "Suivre la demande", "Check status"], su_code: ["رمز المتابعة", "Code de suivi", "Status code"],
+  su_pending: ["قيد المراجعة من فريق VeloDesk.", "En cours d'examen par VeloDesk.", "Under review by VeloDesk."], su_rejected: ["تم رفض الطلب.", "Demande refusée.", "Request rejected."], su_accepted: ["تم قبول الطلب. رمز تفعيل حسابك (يظهر مرة واحدة) — استعمله في صفحة الدخول:", "Demande acceptée. Votre code d'activation (affiché une fois) — utilisez-le sur la page de connexion :", "Accepted. Your activation code (shown once) — use it on the sign-in page:"], su_trial: ["نهاية التجربة", "Fin de l'essai", "Trial ends"],
+  su_note: ["لا يُنشأ أي حساب قبل موافقة المالك. لا ترسل كلمات سر.", "Aucun compte n'est créé avant l'accord du propriétaire. N'envoyez aucun mot de passe.", "No account is created before the owner accepts. Never send passwords."],
+  nav_signups: ["الطلبات والاشتراكات", "Demandes et abonnements", "Sign-ups and plans"], accept: ["قبول", "Accepter", "Accept"], reject: ["رفض", "Refuser", "Reject"], days: ["أيام التجربة", "Jours d'essai", "Trial days"], reqs: ["طلبات التسجيل", "Demandes d'inscription", "Sign-up requests"], subs: ["الاشتراكات", "Abonnements", "Subscriptions"],
+  a_activate: ["تفعيل (ACTIVE)", "Activer (ACTIVE)", "Activate (ACTIVE)"], a_suspend: ["إيقاف", "Suspendre", "Suspend"], a_extend: ["تمديد 7 أيام", "Prolonger 7 jours", "Extend 7 days"], a_end: ["إنهاء العرض", "Terminer l'essai", "End trial"], blocked: ["اشتراك شركتك متوقف أو منتهٍ. تواصل مع VeloDesk.", "L'abonnement de votre entreprise est suspendu ou expiré. Contactez VeloDesk.", "Your company's subscription is suspended or expired. Contact VeloDesk."],
+  nav_perm: ["الأذونات والتدقيق", "Droits et audit", "Permissions and audit"], p_people: ["الأشخاص والأدوار", "Personnes et rôles", "People and roles"], p_policy: ["السياسة الحالية (غير الافتراضي)", "Politique actuelle (hors défaut)", "Current policy (non-default)"], p_audit: ["آخر الأحداث الموثّقة", "Derniers événements journalisés", "Latest audited events"], acct: ["الحساب", "Compte", "Account"], when: ["الوقت", "Heure", "Time"], what: ["الحدث", "Événement", "Event"], who: ["الفاعل", "Acteur", "Actor"],
+  w_apipa: ["عنوان APIPA", "APIPA", "APIPA"], w_disk_low: ["القرص ممتلئ", "Disque plein", "Disk low"], w_smart_bad: ["SMART سيئ", "SMART défaillant", "SMART bad"], w_spooler_stopped: ["Spooler متوقف", "Spooler arrêté", "Spooler stopped"], w_tuntrust_down: ["TunTrust متوقف", "TunTrust arrêté", "TunTrust down"],
+  w_note: ["المراقبات: الوكيل يبلّغ عن المشكلات الجديدة فقط ولا يبلّغ بزوالها، فما يظهر هو «آخر رصد» وليس حالة حية.", "Surveillance : l'agent signale seulement les nouveaux problèmes, jamais leur disparition ; c'est donc « dernière détection », pas un état en direct.", "Watchers: the agent reports only NEW problems, never that one went away, so this shows 'last detected', not a live state."],
   title: ["VeloDesk", "VeloDesk", "VeloDesk"],
   sim: ["وضع المحاكاة — غير موقَّع على Windows. لا يوجد ما يثبت تنفيذاً حقيقياً على أي جهاز.", "Mode simulation — non signé sous Windows. Aucune exécution réelle n'est prouvée.", "Simulation mode — not signed for Windows. No real execution on any device is proven."],
   login: ["تسجيل الدخول", "Connexion", "Sign in"], logout: ["خروج", "Déconnexion", "Sign out"], user: ["اسم الدخول", "Identifiant", "Login name"], key: ["مفتاح الوصول", "Clé d'accès", "Access key"],
@@ -76,8 +85,9 @@ export async function boot(roles) {
   if (u) {
     link("/app/support", "nav_support");
     if (u.role !== "employee") { link("/app/desk", "nav_desk"); link("/app/admin/policy", "nav_policy"); }
-    if (u.owner) link("/app/admin/ai", "nav_ai");
+    if (u.owner) { link("/app/admin/ai", "nav_ai"); link("/app/admin/signups", "nav_signups"); }
     if (u.owner || u.role === "lead") link("/app/onboard", "nav_onboard");
+    if (u.role === "lead") link("/app/permissions", "nav_perm");
   }
   nav.append(el("span", { className: "sp" }));
   const pick = el("select", {}, ...LANGS.map((l) => el("option", { value: l, textContent: l.toUpperCase() })));
@@ -88,6 +98,7 @@ export async function boot(roles) {
   document.body.prepend(nav);
   if (s.simulation !== false) { const b = el("div", { className: "banner", id: "sim" }); b.dataset.i18n = "sim"; document.body.prepend(b); }
   paint();
+  if (s.blocked) { const m = document.querySelector("main"); m.replaceChildren(el("div", { className: "card bad", textContent: t("blocked") })); return null; }
   if (roles === null) return s;
   if (!u) { location.href = "/app/login"; return null; }
   const allowed = roles === "owner" ? u.owner : roles.includes(u.role) || (roles.includes("owner") && u.owner);

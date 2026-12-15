@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>VeloDesk</title><link rel="stylesheet" href="/app/app.css"></head>
+<body>
+<main>
+<div class="card"><h1 data-i18n="su_title"></h1><p class="mute" data-i18n="su_note"></p>
+<form id="f"><label data-i18n="su_company" for="company"></label><input id="company" required maxlength="80"><label data-i18n="su_contact" for="contact"></label><input id="contact" required maxlength="80">
+<label data-i18n="su_email" for="email"></label><input id="email" type="email" required maxlength="120" dir="ltr"><label data-i18n="su_login" for="login"></label><input id="login" required pattern="[a-z0-9._@+\-]{3,80}" dir="ltr">
+<button data-i18n="su_send"></button></form><div id="saved" hidden><p data-i18n="su_saved"></p><pre id="sc"></pre></div><p id="out"></p></div>
+<div class="card"><h2 data-i18n="su_check"></h2><form id="g"><label data-i18n="su_code" for="code"></label><input id="code" required dir="ltr"><button class="alt" data-i18n="su_check"></button></form><p id="st"></p><pre id="act" hidden></pre></div>
+</main>
+<script type="module" src="/app/signup.js"></script>
+</body>
+</html>

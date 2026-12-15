@@ -40,7 +40,7 @@ function render() {
   for (const [id, list] of [["l2", tickets.filter(l2)], ["l1", tickets.filter((x) => !l2(x))]]) {
     $(id).replaceChildren(...(list.length ? list.slice().reverse().map((x) => el("tr", {}, el("td", { textContent: "#" + x.id }), el("td", { textContent: x.state }), el("td", { textContent: x.updatedAt || "" }), el("td", {}, btn("open", () => openTicket(x.id), "alt")))) : [el("tr", {}, el("td", { textContent: t("empty") }))]));
   }
-  $("dev").replaceChildren(...devices.map((d) => el("tr", {}, el("td", { textContent: d.hostname || d.deviceId }), el("td", { textContent: d.ownerName || "—" }), el("td", { textContent: d.state }), el("td", { textContent: d.lastSeen || t("never") }))));
+  $("dev").replaceChildren(...devices.map((d) => el("tr", {}, el("td", { textContent: d.hostname || d.deviceId }), el("td", { textContent: d.ownerName || "—" }), el("td", { textContent: d.state }), el("td", { textContent: d.lastSeen || t("never") }), ...["apipa", "disk_low", "smart_bad", "spooler_stopped", "tuntrust_down"].map((k) => el("td", { className: d.watch && d.watch[k] ? "bad" : "mute", textContent: d.watch && d.watch[k] ? d.watch[k].at.slice(0, 16).replace("T", " ") : "—" })))));
 }
 async function load() {
   const [a, b] = await Promise.all([api("/api/desk/tickets"), api("/api/app/devices")]);
