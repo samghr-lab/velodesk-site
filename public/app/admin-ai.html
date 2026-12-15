@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>VeloDesk</title><link rel="stylesheet" href="/app/app.css"></head>
+<body>
+<main>
+<h1 data-i18n="nav_ai"></h1><div class="card" id="mfa"></div>
+<div class="card"><label data-i18n="mode" for="mode"></label><select id="mode"><option value="" data-i18n="none_ai"></option><option value="DEMO_FREE_AI">DEMO_FREE_AI</option><option value="ENTERPRISE_PAID_AI">ENTERPRISE_PAID_AI</option></select>
+<p id="demo" class="banner" data-i18n="demo" hidden></p><label><input type="checkbox" id="ack"><span data-i18n="ack"></span></label></div>
+<div id="slots" class="row"></div><div class="card"><div id="keys"></div><label><input type="checkbox" id="billed"><span data-i18n="billed"></span></label>
+<button type="button" id="save" data-i18n="save"></button><p id="out"></p></div>
+</main>
+<script type="module" src="/app/admin-ai.js"></script>
+</body>
+</html>

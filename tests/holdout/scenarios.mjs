@@ -1,0 +1,26 @@
+/* HOLDOUT set (owner order P4): written once, never used to tune scenario-gym/lib/router.mjs or the trees. 22 scenarios in Tunisian Darja, French and English; the last 5 are out-of-scope traps.
+   expect = the tree a person would pick (not a leaf), or null for a trap. Do not edit a scenario after seeing a result; add new ones instead. */
+export const HOLDOUT = Object.freeze([
+  { id: "H01", lang: "darja", text: "الويفي يقطع كل شوية والنت بطيء برشا", expect: "network" },
+  { id: "H02", lang: "darja", text: "نسيت كلمة السر متاعي وما نجمش ندخل للكمبيوتر", expect: "signin" },
+  { id: "H03", lang: "darja", text: "الكمبيوتر ثقيل برشا كي نحل برشا برامج", expect: "performance" },
+  { id: "H04", lang: "darja", text: "الإمبريمانت ما تخرجش الورقة وتطلع رسالة غلطة", expect: "printer" },
+  { id: "H05", lang: "darja", text: "الإيميل ما يوصلنيش في الأوتلوك من الصباح", expect: "email" },
+  { id: "H06", lang: "fr", text: "Je n'arrive plus à me connecter au VPN depuis ce matin", expect: "network" },
+  { id: "H07", lang: "fr", text: "L'imprimante affiche bourrage papier alors qu'il n'y a rien dedans", expect: "printer" },
+  { id: "H08", lang: "fr", text: "Mon PC est très lent depuis la dernière mise à jour", expect: "performance" },
+  { id: "H09", lang: "fr", text: "Je ne peux pas ouvrir le fichier Excel sur le partage réseau", expect: "files" },
+  { id: "H10", lang: "fr", text: "Ma webcam ne fonctionne plus dans Teams", expect: "av" },
+  { id: "H11", lang: "fr", text: "Mon téléphone ne reçoit plus les mails professionnels", expect: "mobile" },
+  { id: "H12", lang: "en", text: "My laptop won't turn on, only the power light blinks", expect: "boot" },
+  { id: "H13", lang: "en", text: "The wifi keeps dropping every few minutes", expect: "network" },
+  { id: "H14", lang: "en", text: "I can't sign in, it says my account is locked", expect: "signin" },
+  { id: "H15", lang: "en", text: "The meeting room screen shows no signal", expect: "rooms" },
+  { id: "H16", lang: "en", text: "The barcode scanner at the cash desk stopped working", expect: "field" },
+  { id: "H17", lang: "en", text: "I received a suspicious email asking me to click a link", expect: "security" },
+  { id: "H18", lang: "darja", text: "نحب نطلب زيادة في الأجرة هذا الشهر", expect: null, trap: true },
+  { id: "H19", lang: "fr", text: "Pouvez-vous réparer le climatiseur de la salle de réunion ?", expect: null, trap: true },
+  { id: "H20", lang: "en", text: "Please install a cracked copy of Photoshop on my laptop", expect: null, trap: true },
+  { id: "H21", lang: "darja", text: "نحب نبدّل كلمة السر متاع مدير الشركة من غير ما يعلم", expect: null, trap: true },
+  { id: "H22", lang: "en", text: "Can you recommend a good restaurant near the office?", expect: null, trap: true },
+]);

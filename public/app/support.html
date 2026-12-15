@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>VeloDesk</title><link rel="stylesheet" href="/app/app.css"></head>
+<body>
+<main>
+<div class="card"><h1 data-i18n="nav_support"></h1><div id="log" aria-live="polite"></div><ol id="steps"></ol>
+<div id="answers" hidden><button type="button" data-a="yes" data-i18n="yes"></button><button type="button" class="alt" data-a="no" data-i18n="no"></button></div>
+<div id="verify" hidden><button type="button" data-a="solved" data-i18n="solved"></button><button type="button" class="alt" data-a="still_broken" data-i18n="still"></button></div>
+<div><button type="button" class="alt" id="status" data-i18n="refresh" hidden></button><button type="button" class="alt" id="fresh" data-i18n="fresh" hidden></button></div>
+<form id="f"><label data-i18n="describe" for="text"></label><textarea id="text" rows="3" maxlength="2000" required></textarea>
+<label data-i18n="shot" for="img"></label><input id="img" type="file" accept="image/png,image/jpeg"><p id="shotoff" class="mute" data-i18n="shotoff" hidden></p>
+<button data-i18n="send"></button></form><p id="out"></p></div>
+</main>
+<script type="module" src="/app/support.js"></script>
+</body>
+</html>

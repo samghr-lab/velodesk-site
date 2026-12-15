@@ -8,6 +8,8 @@
     "@netlify/blobs": "^8.1.0"
   },
   "scripts": {
-    "dev:server": "node lib/platform/dev-server.mjs"
+    "dev:server": "node lib/platform/dev-server.mjs",
+    "start": "node tools/start.mjs",
+    "bootstrap": "node tools/bootstrap.mjs"
   }
 }

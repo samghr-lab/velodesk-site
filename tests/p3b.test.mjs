@@ -66,7 +66,7 @@ function aiStack({ fetchImpl } = {}) {
   return async () => {
     const x = await base(); const settings = createAiSettings({ store: x.w.store, ...KEYS, now: x.w.now, fetchImpl: fetchImpl || (async (url, o) => { calls.push({ url, o }); return openaiReply({ ok: true }); }) });
     const owner = x.w.P.lead1, as = { owner: { ok: true, tenantId: T, actor: "it_approver", personId: owner }, lead: { ok: true, tenantId: T, actor: "it_approver", personId: x.w.P.lead2 }, tech: { ok: true, tenantId: T, actor: "l2_engineer", personId: x.w.P.tech1 }, emp: { ok: true, tenantId: T, actor: "employee", personId: x.w.P.emp }, none: { ok: false } };
-    const api = createAdminApi({ settings, authorize: async (r) => as[r.as || "none"], ownerPersonIds: [owner] });
+    const api = createAdminApi({ settings, authorize: async (r) => as[r.as || "none"], ownerPersonIds: [owner], stepUp: async () => true /* TEST ONLY: MFA step-up is covered in p4 */ });
     const call = (who, method, p, body) => api({ as: who, method, path: "/api/admin/ai-settings" + (p || ""), headers: {}, body: body ? JSON.stringify(body) : "" });
     return { x, settings, call, calls };
   };

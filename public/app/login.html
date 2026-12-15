@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>VeloDesk</title><link rel="stylesheet" href="/app/app.css"></head>
+<body>
+<main>
+<div class="card"><h1 data-i18n="login"></h1>
+<form id="f"><label data-i18n="user" for="user"></label><input id="user" autocomplete="username" required>
+<label data-i18n="key" for="key"></label><input id="key" type="password" autocomplete="current-password" required>
+<label data-i18n="totp" for="totp"></label><input id="totp" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required>
+<button data-i18n="login"></button></form><p id="out"></p></div>
+<div class="card"><h2 data-i18n="activate"></h2>
+<form id="a1"><label data-i18n="code" for="code"></label><input id="code" required><button class="alt" data-i18n="next"></button></form>
+<div id="secrets" hidden><p data-i18n="savekey"></p><pre id="vals"></pre><a id="otp" href="#">otpauth://</a>
+<form id="a2"><label data-i18n="totp" for="t2"></label><input id="t2" inputmode="numeric" maxlength="6" required><button data-i18n="confirm"></button></form></div><p id="aout"></p></div>
+</main>
+<script type="module" src="/app/login.js"></script>
+</body>
+</html>
